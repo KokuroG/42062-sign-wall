@@ -218,22 +218,8 @@
 <script>
 'use strict';
 
-/* ================= 0. 配置与服务端适配层 ================= */
-const CONFIG = {
-  person: '牛子豪',
-  passcode: '42062',
-  deadline: '2026-12-31T23:59:59+08:00',
-  wallW: 1200,
-  myKey: 'bw_v2_my',
-  unlockKey: 'bw_v2_unlocked'
-};
-/* 原型阶段在本地校验。正式上线时只改这一个对象：
-   verifyPasscode 改为 POST 到服务端并保存下发的短期令牌；isAdmin 改为校验管理员会话。
-   口令和管理员凭据绝不能出现在正式版的前端代码里。 */
-const AuthAdapter = {
-  async verifyPasscode(code){ return code === CONFIG.passcode; },
-  async isAdmin(){ return true; }
-};
+/* ================= 0. 配置 ================= */
+const CONFIG = { person: '牛子豪', wallW: 1200 };
 
 /* ================= 1. 工具 ================= */
 const FONT_HAND = '"KaiTi","STKaiti","Kaiti SC","楷体",serif';
@@ -262,12 +248,6 @@ function rng(seed){
     return ((t ^ t >>> 14) >>> 0) / 4294967296;
   };
 }
-function uid6(seedStr){
-  const h = hashStr(String(seedStr) + Math.random());
-  let n = h % 2176782336, s = '';
-  for (let i = 0; i < 6; i++){ s = 'abcdefghjkmnpqrstuvwxyz23456789'[n % 31] + s; n = Math.floor(n / 31); }
-  return s;
-}
 function esc(s){
   return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 }
@@ -281,7 +261,6 @@ function nowISO(){
   return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) + ' ' + p(d.getHours()) + ':' + p(d.getMinutes());
 }
 function shortDate(d){ return String(d || '').slice(5, 10).replace('-', '.'); }
-function isBeforeDeadline(){ return Date.now() < new Date(CONFIG.deadline).getTime(); }
 let toastTimer = 0;
 function toast(msg){
   let t = document.getElementById('toast');
@@ -295,18 +274,6 @@ function download(blob, name){
   document.body.appendChild(a); a.click(); a.remove();
   setTimeout(() => URL.revokeObjectURL(a.href), 4000);
 }
-function copyText(s){
-  if (navigator.clipboard && navigator.clipboard.writeText){ return navigator.clipboard.writeText(s).catch(() => fallbackCopy(s)); }
-  fallbackCopy(s); return Promise.resolve();
-}
-function fallbackCopy(s){
-  const ta = document.createElement('textarea');
-  ta.value = s; ta.style.position = 'fixed'; ta.style.opacity = '0';
-  document.body.appendChild(ta); ta.select();
-  try { document.execCommand('copy'); } catch(e){}
-  ta.remove();
-}
-function ease(p){ return 1 - Math.pow(1 - p, 3); }
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 /* ================= 2. 涂鸦与画作 ================= */
@@ -374,187 +341,59 @@ function cropInk(canvas, pad){
   return { url: out.toDataURL('image/png'), w: ow, h: oh };
 }
 
-/* 程序化生成一条假的手绘笔迹，用于假数据 */
-function fakeDrawing(seed){
-  const r = rng(hashStr('dw:' + seed));
-  const c = document.createElement('canvas');
-  c.width = 360; c.height = 240;
-  const g = c.getContext('2d');
-  const color = MARKER_COLORS[1 + (r() * 6 | 0)];
-  g.strokeStyle = color; g.lineCap = 'round'; g.lineJoin = 'round';
-  const n = 1 + (r() * 2 | 0);
-  for (let k = 0; k < n; k++){
-    const x0 = 40 + r() * 90, y0 = 70 + r() * 80, len = 150 + r() * 120;
-    const a = 25 + r() * 30, b = 30 + r() * 35, p1 = r() * 6, p2 = r() * 6, f1 = 4 + r() * 3, f2 = 5 + r() * 4;
-    let px = x0, py = y0;
-    for (let t = 0.02; t <= 1.0001; t += 0.02){
-      const x = x0 + t * len + a * Math.sin(t * f1 + p1);
-      const y = y0 + b * Math.sin(t * f2 + p2);
-      const d = Math.hypot(x - px, y - py);
-      g.lineWidth = Math.max(2.5, (9 - 4 * t) * Math.max(.6, 1.25 - d / 22));
-      g.beginPath(); g.moveTo(px, py); g.lineTo(x, y); g.stroke();
-      px = x; py = y;
-    }
-  }
-  return cropInk(c, 12);
-}
-
-/* ================= 3. 假数据 ================= */
-const SEED = [
-  ['夜航船','2310250078','南京',6,'2026-11-26 21:40',1,'从你第一期在出租屋录的视频开始看的。那时候你连补光都没有，就一盏台灯，一句"大家晚上好"。现在你要搬进自己的新家了，新婚快乐。'],
-  ['半糖去冰','3849102','杭州',4,'2026-11-26 20:12',1,'高考前那半年，每天晚饭后看你更新的十分钟是我唯一的放松。后来考上了，第一时间来评论区报喜，你还回了我一个"牛"。这回换我说：牛子豪，新婚快乐！'],
-  ['小满','11200394','成都',5,'2026-11-26 18:55',1,'陪伴五年，从一万粉看到现在。你总说要给大家"做出好内容"，其实你早就做出了比内容更重要的东西：一个累了就能回来坐一坐的地方。祝你和嫂子长长久久。'],
-  ['阿噗','52013140','重庆',3,'2026-11-26 17:30',0,'没什么文采，就一句话：谢谢你陪我熬过了实习最难的三个月。祝你婚后依然是你自己，也依然是我们认识的那个牛子豪。'],
-  ['江边散步的鱼','7712046','武汉',2,'2026-11-26 16:08',0,'还记得你那次直播念错我ID，把我叫成"江边散步的鱼刺"，我笑了整整一周。今天正经叫你一次：牛子豪，一定要幸福啊。'],
-  ['柚子茶不加糖','29881773','广州',3,'2026-11-26 15:21',0,'从大学看到工作，从一个人看变成两个人一起看。我男朋友现在也是你的粉丝了，他说婚礼快乐，以后请多更新夫妻日常。'],
-  ['雾岛听风','6400915','青岛',4,'2026-11-26 14:02',0,'四年里我换过三份工作、搬过四次家，唯一没变的是你的更新提醒。恭喜你人生进度条又前进了一大格。'],
-  ['老白不白','15672890','北京',7,'2026-11-26 11:47',0,'作为一个比你大十岁的老观众，说句掏心窝的话：婚姻不是终点，是另一段更好玩的合作实况。祝你俩配合默契，永不翻车。'],
-  ['一颗花生米','33501218','长沙',2,'2026-11-26 10:15',0,'当年考研崩溃的晚上，是你的视频让我笑出来然后睡着的。如今我也上岸了。这份喜气，请你收下。'],
-  ['迟到的月光','8821349','西安',3,'2026-11-26 09:30',0,'每次都赶不上首播，永远是迟到的那一个。但今天这一场，我提前就到了。新婚快乐！'],
-  ['麦浪','41277560','郑州',5,'2026-11-25 23:10',0,'看了你六年，从没发过评论，今天破例。你大概不认识我，但我真的很替你高兴。'],
-  ['板栗壳','19023447','天津',2,'2026-11-25 22:36',1,'你说过"想做一件能被人记住的事"。放心，你已经被两千个人记住了，而且会记很久。新婚快乐。'],
-  ['三点半的猫','7098521','苏州',1,'2026-11-25 21:58',0,'我家猫每次听到你的声音都会跑到屏幕前面，它也算半个粉丝。代表我和它，祝你们新婚快乐。'],
-  ['林间有雾','25560983','昆明',4,'2026-11-25 20:44',0,'从你第一期视频到现在，我终于等到这一天。愿你往后的每一次更新，身边都多一个人陪你一起笑。'],
-  ['咸蛋黄','6334172','福州',2,'2026-11-25 19:20',0,'本来想写点煽情的，算了，不像我。一句话：对她好一点，不然两千个人不答应。'],
-  ['甜辣年糕','48712905','南昌',3,'2026-11-25 18:02',0,'高中偷偷用手机看你的视频被没收过两次，如今那部手机还在抽屉里。青春里有你，真好。新婚快乐！'],
-  ['小岛电台','16883024','厦门',3,'2026-11-25 16:50',0,'陪伴三年，你陪我度过了在国外最孤独的日子。每次听到你的口音就想回家。祝你先把家建成。'],
-  ['南风知我意','9245517','合肥',2,'2026-11-25 15:33',0,'你的视频陪我走过了毕业、失恋、重新开始。现在轮到你开启新篇章了，愿一切顺遂。'],
-  ['拾荒的诗人','37612098','济南',4,'2026-11-25 14:17',0,'写了一首诗又删了，太酸。就一句大白话：你值得。嫂子也值得。你们俩在一起，我们都放心。'],
-  ['桃桃乌龙','5519873','佛山',1,'2026-11-25 12:05',0,'我是被室友安利进来的，后来室友脱坑了我还在。现在我要脱单了吗？没有。但你脱了，恭喜！'],
-  ['半夏','28064715','大连',2,'2026-11-25 10:41',0,'你总在片尾说"我们下期见"，这一期想改一下：我们婚礼见——虽然去不了现场，心意到了就行。'],
-  ['空调外机','7348290','沈阳',7,'2026-11-25 09:26',0,'喜欢你的第七年。看着你从青涩到成熟，再到今天穿上西装，有点像看着自家弟弟长大。新婚快乐。'],
-  ['一只咩','61209433','哈尔滨',2,'2026-11-25 08:12',0,'吵架了不许过夜，谁错谁先道歉，这是我妈教我的，今天转送给你。祝百年好合。'],
-  ['冬眠的熊','4583201','兰州',3,'2026-11-24 23:40',0,'不太会说祝福的话。愿你今后每一次深夜剪辑，身边都有一盏为你留的灯。']
-];
-const PENDING_SEED = [
-  ['干杯不加冰','8801276','长沙',2,'2026-11-27 00:20',0,'从你的旅行系列开始追的，那时候还没什么人看。一路看着你走到今天，真替你开心。新婚快乐！'],
-  ['云朵收藏家','3910554','苏州',1,'2026-11-27 00:05',1,'等你婚礼那天我正好在赶毕设，先把祝福放在这里。愿你被温柔以待，也永远温柔待人。'],
-  ['阿柴','7750432','西安',4,'2026-11-26 23:50',0,'第一次投币就是给你的。祝你和嫂子恩恩爱爱，早日百万粉。']
-];
-const DRAW_IDX = [2, 7, 15, 19];
-
-function makeSeed(){
-  const mk = (r, i, pre, status, code, draw) => ({
-    id: uid6(pre + i), name: r[0], uid: r[1], city: r[2], years: r[3], date: r[4], pick: !!r[5], msg: r[6],
-    status, inviteCode: code, editCount: 0, draw: draw || null, rejectReason: ''
-  });
-  const entries = SEED.map((r, i) => mk(r, i, 'e', 'approved', 'NZH-8F2K', DRAW_IDX.includes(i) ? fakeDrawing('seed' + i) : null));
-  const pending = PENDING_SEED.map((r, i) => mk(r, i, 'p', 'pending', 'NZH-Q7M3', i === 1 ? fakeDrawing('pend' + i) : null));
-  const invites = [
-    { code: 'NZH-8F2K', desc: '粉丝 3 群 · 通用', used: 284, max: 500 },
-    { code: 'NZH-Q7M3', desc: '老粉定向邀请', used: 96, max: 200 },
-    { code: 'NZH-Z1X9', desc: '婚礼现场亲友', used: 0, max: 80 }
-  ];
-  return { entries: entries.concat(pending), invites };
-}
-
 /* ================= 4. 数据层：单一 store + 状态机 ================= */
-const STATUS = { PENDING: 'pending', APPROVED: 'approved', REJECTED: 'rejected', HIDDEN: 'hidden', DELETED: 'deleted' };
-/* 允许的状态迁移。管理台的每个操作都必须是这里的一条边 */
-const TRANSITIONS = {
-  pending:  ['approved', 'rejected', 'deleted'],
-  approved: ['hidden', 'deleted'],
-  rejected: ['pending', 'deleted'],
-  hidden:   ['approved', 'deleted'],
-  deleted:  []
-};
 const STATUS_TEXT = { pending: '待审核', approved: '已上墙', rejected: '未通过', hidden: '已隐藏', deleted: '已删除' };
 const REJECT_REASONS = ['广告或引流', '内容不合适', '人身攻击', '重复投稿', '看不清写的什么'];
 
+async function api(path, method, data){
+  const options = data === undefined ? { method } : {
+    method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data)
+  };
+  const response = await fetch(path, options);
+  if (!response.ok){
+    const problem = await response.json().catch(() => ({}));
+    const error = new Error(response.status >= 500 ? '服务暂时不可用，请稍后再试。' : problem.error || '请求失败。');
+    error.status = response.status;
+    throw error;
+  }
+  return response;
+}
+
 const Store = (() => {
-  const seed = makeSeed();
-  let myIds = [];
-  try { myIds = JSON.parse(localStorage.getItem(CONFIG.myKey) || '[]'); } catch(e){ myIds = []; }
   const state = {
-    entries: seed.entries,
-    invites: seed.invites,
-    audit: [],
-    myIds: Array.isArray(myIds) ? myIds : [],
-    unlocked: sessionStorage.getItem(CONFIG.unlockKey) === '1',
+    entries: [], mine: null, audit: [], undo: null, loggedIn: false, isAdmin: false,
+    qqEnabled: false, localDemo: false,
     ui: {
       mode: 'scatter', q: '', sort: 'new', pickOnly: false, sim: 0, randomOrder: null, listIds: [],
       adminTab: 'pending', adminSel: -1, checked: new Set(), drawFirst: true, bannerTab: 'names'
     }
   };
-  const subs = new Set(), undoStack = [];
-  const byId = id => state.entries.find(e => e.id === id) || null;
-  function commit(){ subs.forEach(f => { try { f(state); } catch(e){ console.error(e); } }); }
-  function saveMy(){ try { localStorage.setItem(CONFIG.myKey, JSON.stringify(state.myIds)); } catch(e){} }
-  function log(action, targetId, note){
-    state.audit.unshift({ id: uid6('a'), actor: 'admin', action, targetId: targetId || null, note: note || '', at: nowISO() });
-    if (state.audit.length > 200) state.audit.length = 200;
+  const subs = new Set();
+  let requested = 0;
+  const commit = () => subs.forEach(f => f(state));
+  async function refresh(){
+    const requestId = ++requested;
+    const remote = await (await api('/api/state')).json();
+    if (requestId !== requested) return;
+    const entries = remote.entries || [];
+    const approved = new Map(entries.filter(e => e.status === 'approved').map(e => [e.id, e.revision]));
+    state.entries.filter(e => e.status === 'approved' && approved.get(e.id) !== e.revision)
+      .forEach(e => WallLayout.remove(e.id));
+    Object.assign(state, {
+      ...remote, entries, mine: remote.mine || null, isAdmin: !!remote.isAdmin,
+      audit: remote.audit || [], undo: remote.undo || null
+    });
+    if (!state.loggedIn) state.ui.checked.clear();
+    commit();
   }
-  function transition(id, to, note){
-    const e = byId(id);
-    if (!e || !TRANSITIONS[e.status] || TRANSITIONS[e.status].indexOf(to) < 0) return false;
-    const from = e.status;
-    e.status = to;
-    if (to === STATUS.APPROVED) e.reviewedAt = nowISO();
-    if (to === STATUS.REJECTED) e.rejectReason = note || '未说明原因';
-    if (from === STATUS.REJECTED && to !== STATUS.REJECTED) e.rejectReason = '';
-    undoStack.push({ id, from, to });
-    if (undoStack.length > 100) undoStack.shift();
-    log('status', id, from + ' → ' + to + (note ? '（' + note + '）' : ''));
-    return true;
+  async function mutate(path, method, data){
+    const result = await (await api(path, method, data)).json();
+    await refresh();
+    return result;
   }
-  return {
-    get: () => state,
-    subscribe(f){ subs.add(f); return () => subs.delete(f); },
-    byId,
-    unlock(){ state.unlocked = true; sessionStorage.setItem(CONFIG.unlockKey, '1'); },
-    canEdit(e){
-      return !!e && state.myIds.indexOf(e.id) >= 0 &&
-        (e.status === 'pending' || e.status === 'approved' || e.status === 'hidden') &&
-        (e.editCount || 0) < 1 && isBeforeDeadline();
-    },
-    submit(data){
-      const inv = state.invites.find(x => x.code === data.inviteCode);
-      const e = Object.assign({ id: uid6('n' + Date.now()), status: 'pending', pick: false, editCount: 0, draw: null, rejectReason: '', date: nowISO() }, data);
-      state.entries.unshift(e);
-      state.myIds.push(e.id); saveMy();
-      if (inv) inv.used++;
-      log('submit', e.id, '邀请码 ' + data.inviteCode);
-      commit();
-      return e;
-    },
-    edit(id, patch){
-      const e = byId(id);
-      if (!e || !this.canEdit(e)) return null;
-      Object.assign(e, patch, { editCount: (e.editCount || 0) + 1 });
-      /* 已上墙的内容改完要重新过审，防止借修改绕过审核 */
-      if (e.status === 'approved' || e.status === 'hidden'){ e.status = 'pending'; undoStack.length = 0; }
-      log('edit', id, '修改后回到待审');
-      commit();
-      return e;
-    },
-    setStatus(id, to, note){ const ok = transition(id, to, note); if (ok) commit(); return ok; },
-    bulk(ids, to, note){
-      let n = 0;
-      ids.forEach(id => { if (transition(id, to, note)) n++; });
-      if (n) commit();
-      return n;
-    },
-    togglePick(id){ const e = byId(id); if (!e) return; e.pick = !e.pick; log('pick', id, e.pick ? '设为精选' : '取消精选'); commit(); },
-    undoInfo(){ const u = undoStack[undoStack.length - 1]; return u ? Object.assign({ entry: byId(u.id) }, u) : null; },
-    undo(){
-      const u = undoStack.pop();
-      if (!u) return false;
-      const e = byId(u.id);
-      if (!e) return false;
-      e.status = u.from;
-      log('undo', u.id, '撤销：' + u.to + ' → ' + u.from);
-      commit();
-      return true;
-    },
-    newInvite(){
-      const code = 'NZH-' + uid6('inv').slice(0, 4).toUpperCase();
-      state.invites.push({ code, desc: '新生成', used: 0, max: 100 });
-      commit();
-      return code;
-    },
-    exportJSON(){
-      return JSON.stringify({ exportedAt: nowISO(), person: CONFIG.person, entries: state.entries, invites: state.invites, audit: state.audit }, null, 2);
-    }
+  return { get: () => state, refresh, mutate,
+    byId(id){ return state.mine?.id === id ? state.mine : state.entries.find(e => e.id === id); },
+    subscribe(f){ subs.add(f); return () => subs.delete(f); }
   };
 })();
 
@@ -987,8 +826,9 @@ function pageShell(inner){
 }
 function ornamentHTML(){ return '<div class="ornament"><span class="ln"></span><span class="dm"></span><span class="ln r"></span></div>'; }
 function footerHTML(){
-  return '<footer><div class="wrap">这面墙由大家一起写成 · 原型演示数据，刷新后重置<br>' +
-    '<a href="#/write">我也要写一句</a>　·　<a href="#/mine">我的祝福</a>　·　<a href="#/banner">打印与导出</a>　·　<a href="#/admin">管理员入口</a></div></footer>';
+  return '<footer><div class="wrap"><a href="#/write">写或修改签名</a>　·　' +
+    '<a href="#/mine">我的签名</a>　·　<a href="#/banner">打印与导出</a>　·　' +
+    '<a href="#/admin">管理员入口</a>　·　<button type="button" class="btn btn-ghost btn-sm" data-logout>退出登录</button></div></footer>';
 }
 function topHTML(title, sub, backHref, right){
   return '<div class="wrap"><a class="back" href="' + backHref + '"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M15 18l-6-6 6-6"/></svg>返回</a>' +
@@ -1001,7 +841,7 @@ function cardHTML(e){
     '<div class="card-top">' + avatarHTML(e.name) + '<div><div class="card-name">' + esc(e.name) + (e.pick ? ' <span class="tag">精选</span>' : '') + '</div><div class="card-uid">' + (e.uid ? 'UID ' + esc(e.uid) : '未填 UID') + '</div></div></div>' +
     (e.msg ? '<p class="card-msg">' + esc(e.msg) + '</p>' : '<div style="flex:1"></div>') +
     (e.draw ? '<div class="card-draw"><img src="' + e.draw.url + '" alt="手绘"></div>' : '') +
-    '<div class="card-foot"><span>' + esc(e.city || '未填城市') + (e.years ? ' · 陪伴 ' + e.years + ' 年' : '') + '</span><span>' + shortDate(e.date) + '</span></div></article>';
+    '<div class="card-foot"><span>' + esc(e.city || '城市未识别') + (e.years ? ' · 陪伴 ' + e.years + ' 年' : '') + '</span><span>' + shortDate(e.date) + '</span></div></article>';
 }
 function notFound(msg){
   pageShell(topHTML('找不到了', '', '#/wall') + '<div class="wrap"><div class="empty-box">' + esc(msg || '这个页面不存在') + '<br><a class="btn btn-primary" href="#/wall">回到签绘墙</a></div></div>');
@@ -1011,25 +851,29 @@ function notFound(msg){
 /* ================= 10. 口令页 ================= */
 function mountGate(){
   document.title = '致' + CONFIG.person + ' · 签绘墙';
-  pageShell('<div class="gate"><div class="gate-card" id="gateCard">' + ornamentHTML() +
+  const state = Store.get(), login = new URLSearchParams(location.search).get('login');
+  const hint = login === 'failed' ? 'QQ 登录未完成，请重新尝试。'
+    : state.qqEnabled ? '' : '当前地址尚未配置 QQ 登录。';
+  if (login) history.replaceState(null, '', '/' + location.hash);
+  pageShell('<div class="gate"><div class="gate-card">' + ornamentHTML() +
     '<h1>' + esc(CONFIG.person) + '，新婚快乐</h1><p>两千个人的名字和画，都在这里</p>' +
-    '<div class="gate-row"><input type="text" id="gateInput" inputmode="numeric" autocomplete="off" placeholder="输入群内口令" aria-label="口令">' +
-    '<button class="btn btn-primary" id="gateBtn">进入</button></div>' +
-    '<div class="hint">演示口令：' + esc(CONFIG.passcode) + '　正式版由管理员在群内公布</div></div></div>');
-  const input = document.getElementById('gateInput'), btn = document.getElementById('gateBtn'), card = document.getElementById('gateCard');
-  async function go(){
-    const v = input.value.trim();
-    if (!v){ input.focus(); return; }
-    btn.disabled = true;
-    const ok = await AuthAdapter.verifyPasscode(v);
-    btn.disabled = false;
-    if (ok){ Store.unlock(); location.hash = '#/wall'; return; }
-    card.classList.remove('shake'); void card.offsetWidth; card.classList.add('shake');
-    toast('口令不对，去群里再看一眼'); input.select();
-  }
-  btn.addEventListener('click', go);
-  input.addEventListener('keydown', e => { if (e.key === 'Enter') go(); });
-  setTimeout(() => input.focus(), 50);
+    '<div class="hint" style="text-align:left;line-height:1.7;margin-bottom:18px">' +
+    '<strong>登录与隐私</strong><br>我们使用 QQ 验证身份，不保存 QQ 账号、密码、昵称、头像、授权令牌或原始 OpenID。我们保存本站专用的账号识别码，让你下次用同一个 QQ 找回和修改自己的签名。<br>' +
+    '提交或修改签名时，我们临时读取 IP，在本地查询大致城市，只将城市名称存入数据库，不保存 IP。查不到城市时留空。城市随已通过审核的签名展示给已登录的访客。</div>' +
+    (state.qqEnabled ? '<a class="btn btn-primary" href="/auth/qq">使用 QQ 登录</a>' : '') +
+    (hint ? '<div class="hint">' + esc(hint) + '</div>' : '') +
+    (state.localDemo ? '<div class="actions" id="demoLogins" style="justify-content:center"><button class="btn" data-account="guest-a">本地测试 A</button><button class="btn" data-account="guest-b">本地测试 B</button><button class="btn" data-account="admin">本地测试管理员</button></div>' : '') +
+    '</div></div>');
+  document.getElementById('demoLogins')?.addEventListener('click', async e => {
+    const button = e.target.closest('[data-account]');
+    if (!button) return;
+    button.disabled = true;
+    try {
+      await Store.mutate('/api/dev/login', 'POST', { account: button.dataset.account });
+      location.hash = '#/wall';
+    } catch (error) { toast(error.message); }
+    finally { button.disabled = false; }
+  });
   return {};
 }
 
@@ -1080,7 +924,7 @@ function mountWall(){
   }
   function renderGrid(st){
     const list = listVisible(st);
-    const sig = st.ui.mode + '|' + list.map(e => e.id).join(',');
+    const sig = st.ui.mode + '|' + list.map(e => e.id + ':' + e.revision).join(',');
     if (sig === gridSig) return;
     gridSig = sig; gridList = list; shown = 0;
     gridHost.innerHTML = '';
@@ -1115,7 +959,8 @@ function mountWall(){
       view.setEmpty(filtering && !visible.length ? '没找到「' + st.ui.q + '」' : '');
       if (scrollFirst && visible.length) view.scrollTo(visible[0].id);
     } else { renderGrid(st); view.set(WallLayout.items(), WallLayout.H(), null); }
-    document.getElementById('count').textContent = pad(approved.length) + ' 位已上墙 · ' + st.entries.filter(e => e.status === 'pending').length + ' 条待审';
+    document.getElementById('count').textContent = pad(approved.length) + ' 位已上墙' +
+      (st.isAdmin ? ' · ' + st.entries.filter(e => e.status === 'pending').length + ' 条待审' : '');
     document.getElementById('perf').textContent = st.ui.sim ? '排版 ' + WallLayout.items().length + ' 条用时 ' + tLayout.toFixed(0) + ' ms · 上一帧绘制 ' + view.frameMs().toFixed(1) + ' ms' : '';
     requestAnimationFrame(() => { if (st.ui.sim) document.getElementById('perf').textContent = '排版 ' + WallLayout.items().length + ' 条用时 ' + tLayout.toFixed(0) + ' ms · 上一帧绘制 ' + view.frameMs().toFixed(1) + ' ms'; });
     document.getElementById('tools').innerHTML = toolsHTML(st);
@@ -1169,7 +1014,7 @@ function mountDetail(id){
   pageShell(topHTML('一封信', '', '#/wall') + '<main class="wrap">' + banner +
     '<article class="letter"><div class="letter-quote">“</div>' +
     '<div class="letter-head">' + avatarHTML(e.name, 'lg') + '<div><div class="letter-name">' + esc(e.name) + (e.pick ? ' <span class="tag">精选</span>' : '') + '</div>' +
-    '<div class="letter-sub">' + esc(e.city || '未填城市') + (e.years ? ' · 陪伴了 ' + e.years + ' 年' : '') + '</div></div></div>' +
+    '<div class="letter-sub">' + esc(e.city || '城市未识别') + (e.years ? ' · 陪伴了 ' + e.years + ' 年' : '') + '</div></div></div>' +
     (e.draw ? '<div class="letter-draw"><img src="' + e.draw.url + '" alt="手绘作品"></div>' : '') +
     (e.msg ? '<div class="letter-msg">' + esc(e.msg) + '</div>' : '<div class="letter-msg" style="color:#A2968A">（没有写文字，只留了一幅画）</div>') +
     '<div class="letter-meta"><span>' + (e.uid ? 'UID ' + esc(e.uid) : '未填 UID') + '</span><span>' + esc(e.date) + '</span></div>' +
@@ -1182,19 +1027,17 @@ function mountDetail(id){
 
 /* ================= 13. 提交页 ================= */
 function mountWrite(editId){
-  const s = Store.get();
-  const editing = editId ? Store.byId(editId) : null;
-  if (editId && (!editing || !Store.canEdit(editing))){ toast(editing ? '这条已经不能修改了' : '找不到这条内容'); setTimeout(() => { location.hash = '#/mine'; }, 30); return {}; }
-  document.title = (editing ? '修改我的祝福' : '写一句') + ' · 致' + CONFIG.person;
-  const inv = s.invites[0];
-  pageShell(topHTML(editing ? '修改我的祝福' : '写一句', editing ? '改完会重新过一遍审核' : '凭邀请码提交，审核通过后上墙', editing ? '#/mine' : '#/wall') +
+  const editing = Store.get().mine;
+  if (editId && editing?.id !== editId) return notFound('找不到你的这条签名');
+  document.title = (editing ? '修改我的签名' : '写一句') + ' · 致' + CONFIG.person;
+  pageShell(topHTML(editing ? '修改我的签名' : '写一句', editing ? '改完会重新过一遍审核' : '每个 QQ 账号可以留一条签名，审核通过后上墙', editing ? '#/mine' : '#/wall') +
     '<main class="wrap narrow"><form class="form" id="f" novalidate>' +
-    (editing ? '' : '<div class="field"><label>邀请码</label><input type="text" id="fCode" autocomplete="off" placeholder="如 NZH-8F2K" value="' + esc(inv.code) + '"><div class="hint" id="codeHint">原型里已预填一个有效码</div></div>') +
     '<div class="row2"><div class="field"><label>昵称 *</label><input type="text" id="fName" maxlength="24" value="' + esc(editing ? editing.name : '') + '" placeholder="墙上显示的名字"></div>' +
     '<div class="field"><label>B 站 UID</label><input type="text" id="fUid" maxlength="20" value="' + esc(editing ? editing.uid : '') + '" placeholder="选填"></div></div>' +
-    '<div class="row2"><div class="field"><label>城市</label><input type="text" id="fCity" maxlength="12" value="' + esc(editing ? editing.city : '') + '" placeholder="选填"></div>' +
+    '<div class="row2"><div class="field"><label>城市</label><div class="hint">保存时根据当前网络识别，只记录城市名称。</div></div>' +
     '<div class="field"><label>陪伴了几年</label><input type="number" id="fYears" min="0" max="40" value="' + (editing && editing.years ? editing.years : '') + '" placeholder="选填"></div></div>' +
     '<div class="field"><label>想说的话 <span class="opt">不写也行，画一笔也算</span></label><textarea id="fMsg" maxlength="500" placeholder="不用很长，够真心就行。">' + esc(editing ? editing.msg : '') + '</textarea><div class="counter"><span id="cNum">0</span> / 500</div></div>' +
+    (editing?.draw ? '<div class="field"><label>已保存的画作</label><div class="item-draw"><img src="' + editing.draw.url + '" alt="之前保存的画作"></div><label><input type="checkbox" id="removeDrawing"> 移除原画作。画一幅新画也可直接替换。</label></div>' : '') +
     '<div class="field"><label>画一笔 <span class="opt">可选 · 鼠标或手指</span></label><div class="pad-wrap"><canvas id="pad"></canvas>' +
     '<div class="pad-tools"><div class="pad-colors" id="padColors">' + MARKER_COLORS.map(c => '<button type="button" class="pad-color" data-color="' + c + '" style="background:' + c + '" aria-label="' + c + '"></button>').join('') + '</div>' +
     '<div class="pad-sizes" id="padSizes"><button type="button" class="pad-size" data-size="4" aria-label="细"><i style="width:4px;height:4px"></i></button><button type="button" class="pad-size on" data-size="7" aria-label="中"><i style="width:8px;height:8px"></i></button><button type="button" class="pad-size" data-size="12" aria-label="粗"><i style="width:13px;height:13px"></i></button></div>' +
@@ -1212,26 +1055,30 @@ function mountWrite(editId){
   const ta = document.getElementById('fMsg'), cn = document.getElementById('cNum');
   cn.textContent = ta.value.length;
   ta.addEventListener('input', () => { cn.textContent = ta.value.length; });
-  document.getElementById('f').addEventListener('submit', ev => {
+  document.getElementById('f').addEventListener('submit', async ev => {
     ev.preventDefault();
+    const button = document.getElementById('submitBtn');
     const name = document.getElementById('fName').value.trim(), msg = ta.value.trim();
-    const uidV = document.getElementById('fUid').value.trim(), city = document.getElementById('fCity').value.trim();
-    const years = parseInt(document.getElementById('fYears').value, 10) || 0;
+    const uid = document.getElementById('fUid').value.trim();
+    const years = Number(document.getElementById('fYears').value);
+    const removeDrawing = document.getElementById('removeDrawing')?.checked;
     if (!name){ toast('写个昵称吧'); return; }
-    if (msg.length < 4 && !pad.hasInk()){ toast('再多写几个字，或者画一笔'); return; }
+    if (!Number.isInteger(years) || years < 0 || years > 40){ toast('陪伴年数须为 0–40 的整数'); return; }
     const draw = pad.export();
-    if (editing){
-      Store.edit(editing.id, { name, msg, uid: uidV, city, years, draw: draw || editing.draw });
-      toast('已保存，重新等待审核'); location.hash = '#/mine/' + editing.id;
-      return;
+    if (Array.from(msg).length < 4 && !draw && (!editing?.draw || removeDrawing)){
+      toast('再多写几个字，或者画一笔'); return;
     }
-    const code = document.getElementById('fCode').value.trim().toUpperCase();
-    const invc = Store.get().invites.find(x => x.code === code);
-    if (!invc){ toast('邀请码不对，去群公告里核对一下'); return; }
-    if (invc.used >= invc.max){ toast('这个邀请码已经用完了，换个码试试'); return; }
-    const en = Store.submit({ name, msg, uid: uidV, city, years, draw, inviteCode: code });
-    toast('提交成功，正在去往墙上的路上');
-    location.hash = '#/mine/' + en.id;
+    button.disabled = true;
+    try {
+      const saved = await Store.mutate('/api/mine', 'PUT', {
+        name, msg, uid, years, revision: editing?.revision ?? null,
+        drawingMode: draw ? 'replace' : removeDrawing ? 'remove' : 'keep',
+        drawing: draw?.url
+      });
+      toast(editing ? '已保存，重新等待审核' : '提交成功，等待审核');
+      location.hash = '#/mine/' + saved.id;
+    } catch (error) { toast(error.message); }
+    finally { button.disabled = false; }
   });
   return { destroy(){ pad.destroy(); } };
 }
@@ -1244,34 +1091,37 @@ const STATUS_NOTE = {
   hidden: '管理员把它从墙上暂时收起了。'
 };
 function mountMine(justId){
-  document.title = '我的祝福 · 致' + CONFIG.person;
-  pageShell(topHTML('我的祝福', '这个浏览器里提交过的内容', '#/wall', '<a class="btn btn-primary btn-sm" href="#/write">再写一条</a>') +
+  document.title = '我的签名 · 致' + CONFIG.person;
+  pageShell(topHTML('我的签名', '用同一个 QQ 登录，随时查看或修改', '#/wall') +
     '<main class="wrap narrow"><div class="list" id="list"></div></main>' + footerHTML());
   const list = document.getElementById('list');
   function render(s){
-    const mine = s.entries.filter(e => s.myIds.indexOf(e.id) >= 0);
+    const mine = s.mine ? [s.mine] : [];
     if (!mine.length){
-      list.innerHTML = '<div class="empty-box">这里还没有你的祝福<br><a class="btn btn-primary" href="#/write">去写第一句</a></div>';
+      list.innerHTML = '<div class="empty-box">这里还没有你的签名<br><a class="btn btn-primary" href="#/write">去写第一句</a></div>';
       return;
     }
     list.innerHTML = mine.map(e => {
-      const can = Store.canEdit(e);
       const acts = '<a class="btn btn-sm" href="#/p/' + e.id + '">查看</a>' +
-        (can ? '<a class="btn btn-sm" href="#/write/' + e.id + '">修改一次</a>' : '') +
-        (e.status !== 'deleted' ? '<button class="btn btn-sm btn-danger" data-del="' + e.id + '">删除</button>' : '');
+        '<a class="btn btn-sm" href="#/write/' + e.id + '">修改签名</a>' +
+        '<button class="btn btn-sm btn-danger" data-del="' + e.id + '">删除</button>';
       return '<div class="item' + (e.id === justId ? ' just' : '') + '"><div class="item-main"><div class="item-head"><b>' + esc(e.name) + '</b>' + pillHTML(e.status) +
         '<span class="muted">' + esc(e.date) + '</span></div>' +
         (e.msg ? '<div class="item-msg">' + esc(e.msg) + '</div>' : '') +
         (e.draw ? '<div class="item-draw"><img src="' + e.draw.url + '" alt=""></div>' : '') +
         '<div class="hint">' + (e.status === 'rejected' && e.rejectReason ? '原因：' + esc(e.rejectReason) + '。' : (STATUS_NOTE[e.status] || '')) +
-        (can ? ' 截止前可以修改一次。' : '') + '</div></div><div class="item-actions">' + acts + '</div></div>';
+        '</div></div><div class="item-actions">' + acts + '</div></div>';
     }).join('');
   }
-  list.addEventListener('click', e => {
-    const b = e.target.closest('[data-del]');
-    if (!b) return;
-    const en = Store.byId(b.dataset.del);
-    if (en && confirm('确定删除这条祝福吗？删除后不能恢复。')){ Store.setStatus(en.id, 'deleted'); toast('已删除'); }
+  list.addEventListener('click', async e => {
+    const b = e.target.closest('[data-del]'), mine = Store.get().mine;
+    if (!b || mine?.id !== b.dataset.del || !confirm('确定删除这条签名和画作吗？')) return;
+    b.disabled = true;
+    try {
+      await Store.mutate('/api/mine', 'DELETE', { revision: mine.revision });
+      toast('已删除');
+    } catch (error) { toast(error.message); }
+    finally { b.disabled = false; }
   });
   render(Store.get());
   const un = Store.subscribe(render);
@@ -1279,23 +1129,44 @@ function mountMine(justId){
 }
 
 /* ================= 15. 管理台 ================= */
+function mountAdminLogin(){
+  pageShell(topHTML('管理员登录', '审核与导出', '#/wall') +
+    '<main class="wrap narrow"><form class="form" id="adminLogin"><div class="field">' +
+    '<label for="adminPassword">管理密码</label><input id="adminPassword" type="password" autocomplete="current-password" required></div>' +
+    '<button class="btn btn-primary" type="submit">登录管理台</button></form></main>' + footerHTML());
+  const form = document.getElementById('adminLogin');
+  form.addEventListener('submit', async event => {
+    event.preventDefault();
+    const button = form.querySelector('button');
+    button.disabled = true;
+    try {
+      await Store.mutate('/api/admin/login', 'POST', { password: document.getElementById('adminPassword').value });
+      route();
+    } catch (error) { toast(error.message); }
+    finally { button.disabled = false; }
+  });
+  return {};
+}
+
 function mountAdmin(){
   document.title = '管理台 · 致' + CONFIG.person;
   const TABS = [['pending', '待审核'], ['approved', '已上墙'], ['hidden', '已隐藏'], ['rejected', '未通过']];
-  pageShell(topHTML('管理台', '审核 · 邀请码 · 导出', '#/wall', '<a class="btn btn-ghost btn-sm" href="#/banner">打印与导出</a>') +
+  pageShell(topHTML('管理台', '审核与导出', '#/wall', '<a class="btn btn-ghost btn-sm" href="#/banner">打印与导出</a>') +
     '<main class="wrap"><div class="admin-bar"><div class="tabs" id="aTabs"></div><div class="admin-bar-r">' +
     '<button class="btn btn-ghost btn-sm" id="undoBtn" disabled>撤销上一步</button><button class="btn btn-ghost btn-sm" id="exportBtn">导出 JSON</button></div></div>' +
     '<div id="aBody"></div>' +
-    '<section class="panel"><h3>邀请码</h3><table class="table"><thead><tr><th>邀请码</th><th>说明</th><th>用量</th><th></th></tr></thead><tbody id="invBody"></tbody></table>' +
-    '<div style="margin-top:12px"><button class="btn btn-ghost btn-sm" id="newInv">生成新码</button></div></section>' +
-    '<section class="panel"><h3>最近操作</h3><ol class="audit" id="auditList"></ol></section></main>');
+    '<section class="panel"><h3>最近操作</h3><ol class="audit" id="auditList"></ol></section></main>' + footerHTML());
   const tabs = document.getElementById('aTabs'), body = document.getElementById('aBody');
-  function listFor(s, tab){ return s.entries.filter(e => e.status === tab); }
+  function listFor(s, tab){
+    const rows = s.entries.filter(e => e.status === tab);
+    if (tab === 'pending' && s.ui.drawFirst) rows.sort((a, b) => Number(!!b.draw) - Number(!!a.draw));
+    return rows;
+  }
   function rowHTML(e, s, tab){
     const checked = s.ui.checked.has(e.id) ? ' checked' : '';
     const sel = tab === 'pending' && listFor(s, tab)[s.ui.adminSel] && listFor(s, tab)[s.ui.adminSel].id === e.id;
     const head = '<div class="item-head"><b>' + esc(e.name) + '</b>' + (e.draw ? '<span class="badge">手绘</span>' : '') +
-      (e.pick ? '<span class="tag">精选</span>' : '') + '<span class="muted">' + (e.uid ? 'UID ' + esc(e.uid) : '') + ' · ' + esc(e.city || '未填城市') + ' · ' + esc(e.date) + '</span></div>';
+      (e.pick ? '<span class="tag">精选</span>' : '') + '<span class="muted">' + (e.uid ? 'UID ' + esc(e.uid) : '') + ' · ' + esc(e.city || '城市未识别') + ' · ' + esc(e.date) + '</span></div>';
     const acts = tab === 'pending'
       ? '<button class="btn btn-sm btn-primary" data-act="approve" data-id="' + e.id + '">通过</button><button class="btn btn-sm btn-danger" data-act="reject" data-id="' + e.id + '">拒绝</button>'
       : tab === 'approved'
@@ -1310,87 +1181,133 @@ function mountAdmin(){
   function render(s){
     const tab = s.ui.adminTab;
     tabs.innerHTML = TABS.map(t => '<button class="tab ' + (t[0] === tab ? 'active' : '') + '" data-tab="' + t[0] + '">' + t[1] + '（' + listFor(s, t[0]).length + '）</button>').join('');
-    let list = listFor(s, tab);
-    if (tab === 'pending' && s.ui.drawFirst) list = list.slice().sort((a, b) => (b.draw ? 1 : 0) - (a.draw ? 1 : 0));
+    const list = listFor(s, tab);
     if (s.ui.adminSel >= list.length) s.ui.adminSel = -1;
     const bar = tab === 'pending'
       ? '<div class="batch"><button class="chip" data-act="all">全选</button><button class="btn btn-sm btn-primary" data-act="bulkOk" id="bulkOk">批量通过（' + s.ui.checked.size + '）</button>' +
         '<button class="chip ' + (s.ui.drawFirst ? 'on' : '') + '" data-act="drawFirst">手绘优先</button>' +
         '<span>键盘：<span class="kbd">J</span>/<span class="kbd">K</span> 选中 <span class="kbd">A</span> 通过 <span class="kbd">R</span> 拒绝 <span class="kbd">X</span> 勾选 <span class="kbd">Z</span> 撤销</span></div>'
       : '';
-    body.innerHTML = list.length ? bar + list.map(e => rowHTML(e, s, list === listFor(s, tab) ? tab : tab)).join('')
+    body.innerHTML = list.length ? bar + list.map(e => rowHTML(e, s, tab)).join('')
       : bar + '<div class="empty-box">这里没有内容</div>';
     const sel = list[s.ui.adminSel];
     if (sel){ const el = body.querySelector('[data-row="' + sel.id + '"]'); if (el) el.classList.add('sel'); }
-    document.getElementById('invBody').innerHTML = s.invites.map(v => '<tr><td><span class="code">' + esc(v.code) + '</span></td><td>' + esc(v.desc) + '</td>' +
-      '<td><span class="bar"><i style="width:' + Math.min(100, v.used / v.max * 100) + '%"></i></span> ' + v.used + ' / ' + v.max + '</td><td><button class="btn btn-sm" data-copy="' + esc(v.code) + '">复制</button></td></tr>').join('');
     document.getElementById('auditList').innerHTML = s.audit.slice(0, 8).map(a => {
       const en = a.targetId ? Store.byId(a.targetId) : null;
       return '<li>' + esc(a.at) + '　' + esc(a.action) + (en ? '　' + esc(en.name) : '') + (a.note ? '　' + esc(a.note) : '') + '</li>';
     }).join('') || '<li>还没有操作</li>';
-    const u = Store.undoInfo();
+    const u = s.undo;
     const ub = document.getElementById('undoBtn');
     ub.disabled = !u;
-    ub.textContent = u ? '撤销：' + u.entry.name + '「' + STATUS_TEXT[u.to] + '」' : '撤销上一步';
+    ub.textContent = u ? '撤销：' + u.name + '「' + STATUS_TEXT[u.to] + '」' : '撤销上一步';
   }
-  function order(s){ return listFor(s, 'pending'); }
-  function reject(id){
-    const en = Store.byId(id);
+  let busy = false;
+  async function perform(operation, success){
+    if (busy) return;
+    busy = true;
+    try {
+      const data = await operation();
+      if (success) toast(typeof success === 'function' ? success(data) : success);
+      return true;
+    } catch (error) {
+      toast(error.message);
+      if (error.status === 409) Store.refresh().catch(() => {});
+      return false;
+    } finally { busy = false; }
+  }
+  function review(entries, status, reason){
+    return Store.mutate('/api/admin/review', 'POST', {
+      action: status ? 'status' : 'pick', status, reason,
+      items: entries.map(({ id, revision }) => ({ id, revision }))
+    });
+  }
+  function undo(){
+    const operation = Store.get().undo;
+    if (operation) perform(() => Store.mutate('/api/admin/undo', 'POST', { id: operation.id }), '已撤销');
+  }
+  function reject(entry){
     const bg = document.createElement('div');
     bg.className = 'modal-bg';
     bg.innerHTML = '<div class="modal"><h3>为什么不通过？</h3><div class="reasons">' + REJECT_REASONS.map(r => '<button class="chip" data-r="' + r + '">' + r + '</button>').join('') + '</div>' +
       '<div style="display:flex;gap:8px;justify-content:flex-end"><button class="btn btn-ghost btn-sm" data-x>取消</button><button class="btn btn-sm btn-danger" data-r="">直接拒绝</button></div></div>';
     document.body.appendChild(bg);
-    bg.addEventListener('click', e => {
-      if (e.target === bg || e.target.closest('[data-x]')){ bg.remove(); return; }
-      const r = e.target.closest('[data-r]');
-      if (r){ Store.setStatus(id, 'rejected', r.dataset.r); bg.remove(); toast('已拒绝' + (r.dataset.r ? '：' + r.dataset.r : '')); }
+    bg.addEventListener('click', async event => {
+      if (event.target === bg || event.target.closest('[data-x]')){ bg.remove(); return; }
+      const reason = event.target.closest('[data-r]')?.dataset.r;
+      if (reason === undefined) return;
+      if (await perform(() => review([entry], 'rejected', reason), '已拒绝')) bg.remove();
     });
   }
-  body.addEventListener('click', e => {
-    const b = e.target.closest('[data-act],[data-chk]');
-    const s = Store.get();
-    if (b && b.dataset.chk){ if (b.checked) s.ui.checked.add(b.dataset.chk); else s.ui.checked.delete(b.dataset.chk); render(s); return; }
-    if (!b) return;
-    const id = b.dataset.id, act = b.dataset.act;
-    if (act === 'approve'){ Store.setStatus(id, 'approved'); s.ui.checked.delete(id); toast('已上墙'); }
-    else if (act === 'reject') reject(id);
-    else if (act === 'hide'){ Store.setStatus(id, 'hidden'); toast('已隐藏'); }
-    else if (act === 'restore'){ Store.setStatus(id, 'approved'); toast('已恢复上墙'); }
-    else if (act === 'reopen'){ Store.setStatus(id, 'pending'); toast('已放回待审'); }
-    else if (act === 'pick') Store.togglePick(id);
-    else if (act === 'delete'){ if (confirm('彻底删除这条内容？不能恢复。')){ Store.setStatus(id, 'deleted'); s.ui.checked.delete(id); } }
-    else if (act === 'all'){
-      const ids = order(s).map(x => x.id);
-      if (s.ui.checked.size >= ids.length) s.ui.checked.clear(); else ids.forEach(x => s.ui.checked.add(x));
-      render(s);
+  body.addEventListener('click', async event => {
+    const button = event.target.closest('[data-act]');
+    if (!button) return;
+    const state = Store.get(), action = button.dataset.act;
+    const entry = Store.byId(button.dataset.id);
+    const checked = state.ui.checked;
+    const pending = listFor(state, 'pending');
+    if (action === 'all'){
+      if (pending.every(e => checked.has(e.id))) checked.clear();
+      else pending.forEach(e => checked.add(e.id));
+      render(state);
+      return;
     }
-    else if (act === 'bulkOk'){
-      const ids = Array.from(s.ui.checked).filter(x => Store.byId(x) && Store.byId(x).status === 'pending');
-      if (!ids.length){ toast('先勾选要通过的条目'); return; }
-      const n = Store.bulk(ids, 'approved'); s.ui.checked.clear(); toast('已通过 ' + n + ' 条');
+    if (action === 'drawFirst'){ state.ui.drawFirst = !state.ui.drawFirst; render(state); return; }
+    if (action === 'bulkOk'){
+      const selected = pending.filter(e => checked.has(e.id));
+      if (!selected.length){ toast('先勾选要通过的条目'); return; }
+      if (await perform(() => review(selected, 'approved'), result => '已通过 ' + result.count + ' 条')){
+        checked.clear();
+        render(state);
+      }
+      return;
     }
-    else if (act === 'drawFirst'){ s.ui.drawFirst = !s.ui.drawFirst; render(s); }
+    if (!entry) return;
+    if (action === 'reject'){ reject(entry); return; }
+    if (action === 'pick'){ perform(() => review([entry]), entry.pick ? '已取消精选' : '已设为精选'); return; }
+    const changes = {
+      approve: ['approved', '已上墙'], restore: ['approved', '已恢复上墙'],
+      hide: ['hidden', '已隐藏'], reopen: ['pending', '已放回待审'], delete: ['deleted', '已删除']
+    };
+    const change = changes[action];
+    if (!change || (action === 'delete' && !confirm('确定删除这条签名和画作吗？'))) return;
+    if (await perform(() => review([entry], change[0]), change[1])){
+      checked.delete(entry.id);
+      render(state);
+    }
   });
-  body.addEventListener('change', e => { const c = e.target.closest('[data-chk]'); if (c){ const s = Store.get(); if (c.checked) s.ui.checked.add(c.dataset.chk); else s.ui.checked.delete(c.dataset.chk); render(s); } });
-  document.getElementById('invBody').parentNode.addEventListener('click', e => { const b = e.target.closest('[data-copy]'); if (b){ copyText(b.dataset.copy); toast('已复制 ' + b.dataset.copy); } });
-  document.getElementById('newInv').addEventListener('click', () => { toast('新邀请码：' + Store.newInvite()); });
-  document.getElementById('exportBtn').addEventListener('click', () => { download(new Blob([Store.exportJSON()], { type: 'application/json' }), '签绘墙数据-' + nowISO().replace(/[: ]/g, '') + '.json'); toast('已导出 JSON'); });
-  document.getElementById('undoBtn').addEventListener('click', () => { if (Store.undo()) toast('已撤销'); });
-  const onKey = e => {
-    if (/^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName) || document.querySelector('.modal-bg')) return;
-    const s = Store.get();
-    if (e.key === 'z' || e.key === 'Z'){ if (Store.undo()) toast('已撤销'); return; }
-    if (s.ui.adminTab !== 'pending') return;
-    const list = order(s); if (!list.length) return;
-    if (e.key === 'j' || e.key === 'J' || e.key === 'ArrowDown'){ e.preventDefault(); s.ui.adminSel = ((s.ui.adminSel < 0 ? -1 : s.ui.adminSel) + 1) % list.length; }
-    else if (e.key === 'k' || e.key === 'K' || e.key === 'ArrowUp'){ e.preventDefault(); s.ui.adminSel = (s.ui.adminSel <= 0 ? list.length : s.ui.adminSel) - 1; }
-    else if (e.key === 'a' || e.key === 'A' || e.key === 'Enter'){ if (s.ui.adminSel < 0) return; Store.setStatus(list[s.ui.adminSel].id, 'approved'); toast('已上墙'); }
-    else if (e.key === 'r' || e.key === 'R'){ if (s.ui.adminSel < 0) return; reject(list[s.ui.adminSel].id); }
-    else if (e.key === 'x' || e.key === 'X'){ if (s.ui.adminSel < 0) return; const id = list[s.ui.adminSel].id; if (s.ui.checked.has(id)) s.ui.checked.delete(id); else s.ui.checked.add(id); }
-    else return;
-    render(s);
-    const el = body.querySelector('.item.sel'); if (el) el.scrollIntoView({ block: 'nearest' });
+  body.addEventListener('change', event => {
+    const input = event.target.closest('[data-chk]');
+    if (!input) return;
+    const state = Store.get();
+    if (input.checked) state.ui.checked.add(input.dataset.chk);
+    else state.ui.checked.delete(input.dataset.chk);
+    render(state);
+  });
+  document.getElementById('exportBtn').addEventListener('click', () => {
+    perform(async () => {
+      const response = await api('/api/admin/export');
+      download(await response.blob(), '签绘墙数据-' + nowISO().replace(/[: ]/g, '') + '.json');
+    }, '已导出 JSON');
+  });
+  document.getElementById('undoBtn').addEventListener('click', undo);
+  const onKey = event => {
+    if (/^(INPUT|TEXTAREA|SELECT|BUTTON|A)$/.test(event.target.tagName) || document.querySelector('.modal-bg')) return;
+    const state = Store.get(), key = event.key.toLowerCase();
+    if (key === 'z'){ undo(); return; }
+    if (state.ui.adminTab !== 'pending') return;
+    const list = listFor(state, 'pending');
+    if (!list.length) return;
+    const selected = list[state.ui.adminSel];
+    if (key === 'j' || key === 'arrowdown'){ event.preventDefault(); state.ui.adminSel = (state.ui.adminSel + 1) % list.length; }
+    else if (key === 'k' || key === 'arrowup'){ event.preventDefault(); state.ui.adminSel = (state.ui.adminSel <= 0 ? list.length : state.ui.adminSel) - 1; }
+    else if (selected && (key === 'a' || key === 'enter')){ perform(() => review([selected], 'approved'), '已上墙'); return; }
+    else if (selected && key === 'r'){ reject(selected); return; }
+    else if (selected && key === 'x'){
+      if (state.ui.checked.has(selected.id)) state.ui.checked.delete(selected.id);
+      else state.ui.checked.add(selected.id);
+    } else return;
+    render(state);
+    body.querySelector('.item.sel')?.scrollIntoView({ block: 'nearest' });
   };
   tabs.addEventListener('click', e => { const b = e.target.closest('[data-tab]'); if (!b) return; Store.get().ui.adminTab = b.dataset.tab; Store.get().ui.adminSel = -1; render(Store.get()); });
   document.addEventListener('keydown', onKey);
@@ -1589,6 +1506,9 @@ function mountBanner(){
         msg('已导出 SVG。矢量文件不限尺寸，但需要打印店装有宋体类字体。');
       };
     } else {
+      const entries = s.entries.filter(e => e.status === 'approved').concat(s.ui.sim ? Sim.entries(s.ui.sim) : []);
+      WallLayout.add(entries);
+      WallLayout.retain(new Set(entries.map(e => e.id)));
       const items = WallLayout.items(), H = WallLayout.H(), wp = WALL_WIDTHS[b.wallW].px;
       const ch = wallChunks(wp), totalH = ch.totalH, n = ch.n, simOn = s.ui.sim > 0;
       /* 缩略预览：很长的墙按 1:4 折成几栏并排，整面墙一眼看完 */
@@ -1648,8 +1568,8 @@ function route(){
   const h = location.hash.replace(/^#\/?/, ''), parts = h.split('/');
   const path = parts[0] || '', arg = parts[1] || '';
   const s = Store.get();
-  if (path && !s.unlocked){ location.hash = '#/'; return; }
-  if (!path && s.unlocked){ location.hash = '#/wall'; return; }
+  if (path && !s.loggedIn){ location.hash = '#/'; return; }
+  if (!path && s.loggedIn){ location.hash = '#/wall'; return; }
   if (page && page.destroy) page.destroy();
   page = null;
   switch (path){
@@ -1658,16 +1578,42 @@ function route(){
     case 'p': page = mountDetail(arg); break;
     case 'write': page = mountWrite(arg); break;
     case 'mine': page = mountMine(arg); break;
-    case 'admin': page = mountAdmin(); break;
+    case 'admin': page = s.isAdmin ? mountAdmin() : mountAdminLogin(); break;
     case 'banner': page = mountBanner(); break;
     default: page = notFound();
   }
 }
-window.addEventListener('hashchange', route);
-route();
+document.addEventListener('click', async event => {
+  const button = event.target.closest('[data-logout]');
+  if (!button) return;
+  button.disabled = true;
+  try {
+    await Store.mutate('/api/logout', 'POST', {});
+    history.replaceState(null, '', '/');
+    route();
+  } catch (error) { toast(error.message); }
+  finally { button.disabled = false; }
+});
 
-/* 调试与自检入口 */
-window.__bw = { Store, WallLayout, Sim, layoutNames, planStrips, exportWall, CONFIG, STATUS, TRANSITIONS };
+async function start(){
+  pageShell('<div class="wrap"><div class="empty-box">正在连接签绘墙…</div></div>');
+  try { await Store.refresh(); }
+  catch {
+    pageShell('<div class="wrap"><div class="empty-box">无法连接签绘墙，请确认本地服务已启动。<br><a class="btn" href="/">重试</a></div></div>');
+    return;
+  }
+  window.addEventListener('hashchange', route);
+  window.addEventListener('focus', async () => {
+    const state = Store.get();
+    if (!state.loggedIn || location.hash.startsWith('#/write')) return;
+    try {
+      await Store.refresh();
+      if (!state.loggedIn || location.hash.startsWith('#/p/')) route();
+    } catch { /* 留下当前页面，用户可以重试。 */ }
+  });
+  route();
+}
+start();
 </script>
 </body>
 </html>

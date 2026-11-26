@@ -7,3 +7,10 @@
 Thumbs.db
 desktop.ini
 *.log
+
+# Local application data and private configuration
+/data/
+*.mmdb
+.env
+.venv/
+__pycache__/

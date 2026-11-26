@@ -1,0 +1,620 @@
+import base64
+import hashlib
+import hmac
+import io
+import ipaddress
+import json
+import logging
+import os
+import re
+import secrets
+import sqlite3
+import time
+from contextlib import contextmanager
+from datetime import datetime, timezone
+from pathlib import Path
+from threading import Lock
+from urllib.error import URLError
+from urllib.parse import parse_qs, urlencode, urlsplit
+from urllib.request import HTTPRedirectHandler, build_opener
+
+from flask import Flask, Response, abort, g, jsonify, redirect, request, send_file
+from PIL import Image
+from werkzeug.exceptions import HTTPException
+
+
+ROOT = Path(__file__).resolve().parent
+MAX_PNG = 300 * 1024
+MAX_SIDE = 4096
+MAX_PIXELS = 4_000_000
+SESSION_TTL = 12 * 60 * 60
+OAUTH_TTL = 10 * 60
+TRANSITIONS = {
+    "pending": {"approved", "rejected", "deleted"},
+    "approved": {"hidden", "deleted"},
+    "rejected": {"pending", "deleted"},
+    "hidden": {"approved", "deleted"},
+}
+
+
+def utc_now():
+    return datetime.now(timezone.utc).isoformat(timespec="milliseconds")
+
+
+class NoRedirects(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def qq_request(endpoint, params):
+    opener = build_opener(NoRedirects)
+    url = f"https://graph.qq.com/oauth2.0/{endpoint}?{urlencode(params)}"
+    with opener.open(url, timeout=10) as response:
+        payload = response.read(16384).decode("utf-8").strip()
+    if payload.startswith("callback(") or payload.startswith("callback ("):
+        payload = payload[payload.index("(") + 1:payload.rindex(")")].strip()
+    if payload.startswith("{"):
+        value = json.loads(payload)
+        if isinstance(value, dict):
+            return value
+        raise ValueError("Unexpected QQ response")
+    return {key: values[0] for key, values in parse_qs(payload).items()}
+
+
+def qq_openid(app_id, app_key, callback, code):
+    token = qq_request("token", {
+        "grant_type": "authorization_code",
+        "client_id": app_id,
+        "client_secret": app_key,
+        "code": code,
+        "redirect_uri": callback,
+        "fmt": "json",
+    }).get("access_token")
+    if not isinstance(token, str) or not token:
+        raise ValueError("QQ did not return an access token")
+    identity = qq_request("me", {"access_token": token, "fmt": "json"})
+    openid = identity.get("openid")
+    if str(identity.get("client_id")) != app_id or not isinstance(openid, str) or not openid:
+        raise ValueError("QQ did not verify this application's OpenID")
+    return openid
+
+
+def city_reader(path):
+    if not path:
+        return None
+    import maxminddb
+
+    reader = maxminddb.open_database(path)
+    if "City" not in reader.metadata().database_type:
+        raise RuntimeError("GEOIP_DB 必须指向城市级 MMDB")
+    return reader
+
+
+def lookup_city(reader, raw_ip):
+    if not reader or not raw_ip:
+        return None
+    try:
+        ip = ipaddress.ip_address(raw_ip)
+        if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped:
+            ip = ip.ipv4_mapped
+        if not ip.is_global:
+            return None
+        names = (reader.get(str(ip)) or {}).get("city", {}).get("names", {})
+        return names.get("zh-CN") or names.get("en")
+    except ValueError:
+        return None
+
+
+def entry(row):
+    if row is None:
+        return None
+    key = row["drawing_key"]
+    return {
+        "id": row["id"], "name": row["name"], "uid": row["uid"],
+        "city": row["city"] or "", "years": row["years"], "msg": row["message"],
+        "date": row["created_at"], "status": row["status"], "pick": bool(row["picked"]),
+        "rejectReason": row["reject_reason"], "revision": row["revision"],
+        "draw": ({"url": f"/api/drawings/{key}.png",
+                  "w": row["drawing_width"], "h": row["drawing_height"]} if key else None),
+    }
+
+
+def now_drawing(value):
+    if not isinstance(value, str) or not value.startswith("data:image/png;base64,"):
+        abort(400, "画作必须为 PNG。")
+    encoded = value.split(",", 1)[1]
+    if len(encoded) > 4 * ((MAX_PNG + 2) // 3):
+        abort(413, "画作不能超过 300 KiB。")
+    try:
+        raw = base64.b64decode(encoded, validate=True)
+        if len(raw) > MAX_PNG:
+            abort(413, "画作不能超过 300 KiB。")
+        with Image.open(io.BytesIO(raw), formats=["PNG"]) as source:
+            width, height = source.size
+            if max(width, height) > MAX_SIDE or width * height > MAX_PIXELS:
+                abort(400, "画作尺寸过大。")
+            source.verify()
+        with Image.open(io.BytesIO(raw), formats=["PNG"]) as source:
+            pixels = source.convert("RGBA")
+        if not pixels.getchannel("A").getbbox():
+            abort(400, "画作没有可见内容。")
+        # Re-encode the decoded pixels so ancillary data is never stored.
+        clean = Image.frombytes("RGBA", pixels.size, pixels.tobytes())
+        output = io.BytesIO()
+        clean.save(output, format="PNG", optimize=True)
+        if output.tell() > MAX_PNG:
+            abort(413, "画作不能超过 300 KiB。")
+        return output.getvalue(), width, height
+    except (OSError, ValueError, SyntaxError, Image.DecompressionBombError):
+        abort(400, "无法读取这张 PNG 画作。")
+
+
+def create_app(overrides=None):
+    app = Flask(__name__, static_folder=None)
+    app.config.from_mapping(
+        DATA_DIR=os.environ.get("SIGNWALL_DATA_DIR", ""),
+        QQ_APP_ID=os.environ.get("QQ_APP_ID", ""),
+        QQ_APP_KEY=os.environ.get("QQ_APP_KEY", ""),
+        QQ_REDIRECT_URI=os.environ.get("QQ_REDIRECT_URI", ""),
+        GEOIP_DB=os.environ.get("GEOIP_DB", ""),
+        TRUSTED_PROXY_IP=os.environ.get("TRUSTED_PROXY_IP", ""),
+        ADMIN_PASSWORD=os.environ.get("SIGNWALL_ADMIN_PASSWORD", ""),
+        LOCAL_DEMO=os.environ.get("SIGNWALL_LOCAL_DEMO") == "1",
+        MAX_CONTENT_LENGTH=512 * 1024,
+    )
+    app.config.update(overrides or {})
+    config = app.config
+    default_dir = ROOT / "data" / ("demo" if config["LOCAL_DEMO"] else "live")
+    data_dir = Path(config["DATA_DIR"] or default_dir)
+    drawings_dir = data_dir / "drawings"
+    drawings_dir.mkdir(parents=True, exist_ok=True)
+    secret_path = data_dir / "ownership.key"
+    if not secret_path.exists():
+        if (data_dir / "signwall.sqlite3").exists():
+            raise RuntimeError("找不到 ownership.key，请从与数据库同一份的备份恢复")
+        with secret_path.open("xb") as file:
+            file.write(secrets.token_bytes(32))
+    ownership_key = secret_path.read_bytes()
+    if len(ownership_key) != 32:
+        raise RuntimeError("ownership.key 无效，请从备份恢复")
+    callback = urlsplit(config["QQ_REDIRECT_URI"])
+    qq_ready = all(config[key] for key in ("QQ_APP_ID", "QQ_APP_KEY", "QQ_REDIRECT_URI"))
+    if qq_ready and (callback.scheme != "https" or not callback.hostname or
+                     callback.username or callback.path != "/auth/qq/callback" or
+                     callback.query or callback.fragment):
+        raise RuntimeError("QQ_REDIRECT_URI 必须为已注册域名下的 HTTPS /auth/qq/callback 地址")
+    public_origin = f"{callback.scheme}://{callback.netloc}" if qq_ready else None
+    allowed_hosts = {"localhost", "127.0.0.1", "::1"}
+    if public_origin:
+        allowed_hosts.add(callback.hostname)
+    reader = city_reader(config["GEOIP_DB"])
+    trusted_proxy = config["TRUSTED_PROXY_IP"]
+    if trusted_proxy:
+        trusted_proxy = str(ipaddress.ip_address(trusted_proxy))
+
+    def connect():
+        db = sqlite3.connect(data_dir / "signwall.sqlite3", timeout=10)
+        db.row_factory = sqlite3.Row
+        db.execute("PRAGMA foreign_keys = ON")
+        return db
+
+    db = connect()
+    try:
+        db.execute("PRAGMA journal_mode = WAL")
+        db.executescript((ROOT / "schema.sql").read_text(encoding="utf-8"))
+    finally:
+        db.close()
+
+    def database():
+        if "db" not in g:
+            g.db = connect()
+        return g.db
+
+    @app.teardown_appcontext
+    def close_database(_error):
+        db = g.pop("db", None)
+        if db is not None:
+            db.close()
+
+    @contextmanager
+    def write():
+        db = database()
+        with db:
+            db.execute("BEGIN IMMEDIATE")
+            yield db
+
+    sessions = {}
+    states = {}
+    lock = Lock()
+    session_name = "signwall_session"
+    state_name = "signwall_qq_state"
+
+    def owner_key(namespace, uid):
+        return hmac.new(ownership_key, f"{namespace}\0{uid}".encode(), hashlib.sha256).hexdigest()
+
+    def prune(records):
+        now = time.monotonic()
+        for key in [key for key, value in records.items() if value["expires"] <= now]:
+            del records[key]
+
+    def local_request():
+        return (request.remote_addr in {"127.0.0.1", "::1"}
+                and urlsplit(request.host_url).hostname in {"localhost", "127.0.0.1", "::1"}
+                and not qq_ready)
+
+    def secure_cookie():
+        return public_origin is not None and request.host.lower() == callback.netloc.lower()
+
+    def sign_in(response, owner, demo_admin=False):
+        token = secrets.token_urlsafe(32)
+        with lock:
+            prune(sessions)
+            sessions.pop(request.cookies.get(session_name), None)
+            sessions[token] = {"owner": owner, "admin": demo_admin,
+                               "expires": time.monotonic() + SESSION_TTL, "admin_after": 0}
+        response.set_cookie(session_name, token, max_age=SESSION_TTL,
+                            httponly=True, samesite="Lax", secure=secure_cookie())
+        return response
+
+    def session():
+        with lock:
+            token = request.cookies.get(session_name)
+            value = sessions.get(token)
+            if value and value["expires"] > time.monotonic():
+                return value
+            sessions.pop(token, None)
+        return None
+
+    def user(admin=False):
+        value = g.session
+        if not value:
+            abort(401, "请先登录。")
+        if admin and not value["admin"]:
+            abort(403, "需要管理员权限。")
+        return value["owner"]
+
+    def body():
+        data = request.get_json()
+        if not isinstance(data, dict):
+            abort(400, "请求内容无效。")
+        return data
+
+    @app.before_request
+    def check_request():
+        if urlsplit(request.host_url).hostname not in allowed_hosts:
+            abort(400, "网站地址无效。")
+        if request.method in {"POST", "PUT", "PATCH", "DELETE"}:
+            expected = public_origin if secure_cookie() else request.host_url.rstrip("/")
+            if request.headers.get("Origin") != expected:
+                abort(403, "请求来源无效。")
+        g.session = session()
+
+    @app.after_request
+    def privacy_headers(response):
+        response.headers["Cache-Control"] = "private, no-store"
+        response.headers["Referrer-Policy"] = "no-referrer"
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        return response
+
+    @app.errorhandler(HTTPException)
+    def http_error(error):
+        return jsonify(error=error.description), error.code
+
+    @app.get("/")
+    def home():
+        return send_file(ROOT / "index.html")
+
+    @app.get("/auth/qq")
+    def qq_login():
+        if not qq_ready or not secure_cookie():
+            return redirect("/?login=unavailable")
+        state = secrets.token_urlsafe(32)
+        with lock:
+            prune(states)
+            states.pop(request.cookies.get(state_name), None)
+            states[state] = {"expires": time.monotonic() + OAUTH_TTL}
+        params = {"response_type": "code", "client_id": config["QQ_APP_ID"],
+                  "redirect_uri": config["QQ_REDIRECT_URI"], "state": state}
+        response = redirect("https://graph.qq.com/oauth2.0/authorize?" + urlencode(params))
+        response.set_cookie(state_name, state, max_age=OAUTH_TTL, httponly=True,
+                            samesite="Lax", secure=True)
+        return response
+
+    @app.get("/auth/qq/callback")
+    def qq_callback():
+        state = request.args.get("state", "")
+        code = request.args.get("code", "")
+        cookie = request.cookies.get(state_name, "")
+        response = redirect("/?login=failed")
+        if qq_ready and secure_cookie() and state and state == cookie:
+            with lock:
+                prune(states)
+                allowed = states.pop(state, None)
+            if allowed and code:
+                try:
+                    openid = qq_openid(config["QQ_APP_ID"], config["QQ_APP_KEY"],
+                                      config["QQ_REDIRECT_URI"], code)
+                    owner = owner_key(f"qq:{config['QQ_APP_ID']}", openid)
+                    response = sign_in(redirect("/#/wall"), owner)
+                except (URLError, OSError, ValueError):
+                    pass
+        response.delete_cookie(state_name, secure=True, httponly=True, samesite="Lax")
+        return response
+
+    @app.post("/api/dev/login")
+    def dev_login():
+        if not config["LOCAL_DEMO"] or not local_request():
+            abort(404)
+        account = body().get("account")
+        if account not in ("guest-a", "guest-b", "admin"):
+            abort(400, "未知的测试账号。")
+        return sign_in(jsonify(ok=True), owner_key("local-demo", account), account == "admin")
+
+    @app.post("/api/logout")
+    def logout():
+        with lock:
+            sessions.pop(request.cookies.get(session_name), None)
+        response = jsonify(ok=True)
+        response.delete_cookie(session_name, secure=secure_cookie(), httponly=True, samesite="Lax")
+        return response
+
+    @app.post("/api/admin/login")
+    def admin_login():
+        user()
+        password = body().get("password")
+        if not config["ADMIN_PASSWORD"]:
+            abort(403, "尚未设置管理密码。")
+        with lock:
+            if g.session["admin_after"] > time.monotonic():
+                abort(429, "请稍后再试。")
+            g.session["admin_after"] = time.monotonic() + 3
+            if not isinstance(password, str) or not hmac.compare_digest(
+                password.encode(), config["ADMIN_PASSWORD"].encode()
+            ):
+                abort(403, "管理密码不正确。")
+            g.session["admin"] = True
+        return jsonify(ok=True)
+
+    def own_signature(db, owner):
+        return db.execute("SELECT * FROM signatures WHERE owner_key = ?", (owner,)).fetchone()
+
+    def current_undo(db):
+        return db.execute("""
+            SELECT l.*, s.name, s.status FROM moderation_log l
+            JOIN signatures s ON s.id = l.signature_id
+            WHERE l.id = (SELECT MAX(id) FROM moderation_log)
+                AND l.action = 'status' AND s.status <> 'deleted'
+                AND s.revision = l.revision_after
+        """).fetchone()
+
+    def log_change(db, row, action, note):
+        db.execute("""
+            INSERT INTO moderation_log
+                (signature_id, action, note, created_at, prior_status, prior_reason, revision_after)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+        """, (row["id"], action, note, utc_now(), row["status"], row["reject_reason"],
+              row["revision"] + 1))
+
+    @app.get("/api/state")
+    def state():
+        if not g.session:
+            return jsonify(loggedIn=False, qqEnabled=qq_ready and secure_cookie(),
+                           localDemo=config["LOCAL_DEMO"] and local_request())
+        db = database()
+        admin = g.session["admin"]
+        scope = "status <> 'deleted'" if admin else "status = 'approved'"
+        rows = db.execute(f"SELECT * FROM signatures WHERE {scope} ORDER BY created_at DESC, id")
+        mine = own_signature(db, g.session["owner"])
+        audit = []
+        undo = None
+        if admin:
+            audit = [{"action": row["action"], "targetId": row["signature_id"],
+                      "note": row["note"], "at": row["created_at"]} for row in db.execute(
+                          "SELECT * FROM moderation_log ORDER BY id DESC LIMIT 200")]
+            row = current_undo(db)
+            if row:
+                undo = {"id": row["id"], "name": row["name"], "to": row["status"]}
+        return jsonify(loggedIn=True, isAdmin=admin, entries=[entry(row) for row in rows],
+                       mine=entry(mine) if mine and mine["status"] != "deleted" else None,
+                       audit=audit, undo=undo)
+
+    def remove_file(key):
+        if key:
+            try:
+                (drawings_dir / f"{key}.png").unlink(missing_ok=True)
+            except OSError:
+                app.logger.warning("Could not remove an unreferenced drawing file")
+
+    @app.put("/api/mine")
+    def save_signature():
+        owner = user()
+        data = body()
+        fields = {}
+        for field, limit in (("name", 24), ("uid", 20), ("msg", 500)):
+            value = data.get(field, "")
+            if not isinstance(value, str) or len(value.strip()) > limit:
+                abort(400, "请检查昵称、UID 或祝福的长度。")
+            fields[field] = value.strip()
+        years = data.get("years", 0)
+        if type(years) is not int or not 0 <= years <= 40 or not fields["name"]:
+            abort(400, "请填写昵称，陪伴年数须为 0–40 的整数。")
+        edit_revision = data.get("revision")
+        if edit_revision is not None and type(edit_revision) is not int:
+            abort(400, "签名版本无效。")
+        mode = data.get("drawingMode", "keep")
+        if mode not in ("keep", "replace", "remove"):
+            abort(400, "画作操作无效。")
+        replacement = now_drawing(data.get("drawing")) if mode == "replace" else None
+        ip = request.remote_addr
+        if trusted_proxy and ip == trusted_proxy:
+            ip = request.headers.get("X-Real-IP")
+        city = lookup_city(reader, ip)
+        new_key = None
+        obsolete_key = None
+        try:
+            with write() as db:
+                existing = own_signature(db, owner)
+                active = existing if existing and existing["status"] != "deleted" else None
+                if edit_revision != (active["revision"] if active else None):
+                    abort(409, "签名已更新。请刷新后再修改。")
+                key, width, height = (active["drawing_key"], active["drawing_width"],
+                                      active["drawing_height"]) if active else (None, None, None)
+                if mode != "keep":
+                    obsolete_key = key
+                    key, width, height = None, None, None
+                if len(fields["msg"]) < 4 and key is None and replacement is None:
+                    abort(400, "请写至少四个字，或者留下一幅手绘。")
+                if replacement is not None:
+                    png, width, height = replacement
+                    key = new_key = secrets.token_hex(16)
+                    with (drawings_dir / f"{key}.png").open("xb") as file:
+                        file.write(png)
+                now = utc_now()
+                signature_id = existing["id"] if existing else secrets.token_hex(16)
+                values = (fields["name"], fields["uid"], city, years, fields["msg"], key, width, height)
+                if existing:
+                    db.execute("""
+                        UPDATE signatures SET name = ?, uid = ?, city = ?, years = ?, message = ?,
+                            drawing_key = ?, drawing_width = ?, drawing_height = ?, status = 'pending',
+                            picked = 0, reject_reason = '', revision = revision + 1, updated_at = ?
+                        WHERE id = ?
+                    """, (*values, now, signature_id))
+                else:
+                    db.execute("""
+                        INSERT INTO signatures
+                            (name, uid, city, years, message, drawing_key, drawing_width, drawing_height,
+                             status, created_at, updated_at, id, owner_key)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?)
+                    """, (*values, now, now, signature_id, owner))
+                saved = entry(own_signature(db, owner))
+        except Exception:
+            remove_file(new_key)
+            raise
+        remove_file(obsolete_key)
+        return jsonify(saved), 200 if active else 201
+
+    def erase(db, row):
+        db.execute("""
+            UPDATE signatures SET name = '', uid = '', city = NULL, years = 0, message = '',
+                drawing_key = NULL, drawing_width = NULL, drawing_height = NULL,
+                status = 'deleted', picked = 0, reject_reason = '', revision = revision + 1,
+                updated_at = ? WHERE id = ?
+        """, (utc_now(), row["id"]))
+
+    @app.delete("/api/mine")
+    def delete_signature():
+        owner = user()
+        revision = body().get("revision")
+        with write() as db:
+            row = own_signature(db, owner)
+            if not row or row["status"] == "deleted":
+                abort(404, "找不到这条签名。")
+            if type(revision) is not int or row["revision"] != revision:
+                abort(409, "签名已更新。请刷新后再删除。")
+            erase(db, row)
+        remove_file(row["drawing_key"])
+        return jsonify(ok=True)
+
+    @app.get("/api/drawings/<key>.png")
+    def drawing(key):
+        owner = user()
+        if not re.fullmatch(r"[0-9a-f]{32}", key):
+            abort(404)
+        row = database().execute(
+            "SELECT owner_key, status FROM signatures WHERE drawing_key = ?", (key,)
+        ).fetchone()
+        if row is None or (row["status"] != "approved" and row["owner_key"] != owner
+                           and not g.session["admin"]):
+            abort(404)
+        path = drawings_dir / f"{key}.png"
+        try:
+            return Response(path.read_bytes(), mimetype="image/png")
+        except FileNotFoundError:
+            abort(404)
+
+    @app.post("/api/admin/review")
+    def review():
+        user(admin=True)
+        data = body()
+        action = data.get("action")
+        target = data.get("status")
+        reason = data.get("reason", "")
+        items = data.get("items")
+        if (action not in ("status", "pick") or
+            action == "status" and not isinstance(target, str) or
+            not isinstance(reason, str) or len(reason) > 100 or
+            not isinstance(items, list) or not 1 <= len(items) <= 2000):
+            abort(400, "审核请求无效。")
+        if len(items) > 1 and (action != "status" or target != "approved"):
+            abort(400, "批量操作只支持通过。")
+        removed = []
+        with write() as db:
+            for item in items:
+                if (not isinstance(item, dict) or not isinstance(item.get("id"), str)
+                        or type(item.get("revision")) is not int):
+                    abort(400, "审核目标无效。")
+                row = db.execute("SELECT * FROM signatures WHERE id = ?", (item["id"],)).fetchone()
+                if not row or row["revision"] != item["revision"]:
+                    abort(409, "有签名已更新，请刷新后再审核。")
+                if action == "pick":
+                    if row["status"] != "approved":
+                        abort(409, "只有已上墙的签名可以设为精选。")
+                    db.execute("""
+                        UPDATE signatures SET picked = 1 - picked, revision = revision + 1,
+                            updated_at = ? WHERE id = ?
+                    """, (utc_now(), row["id"]))
+                    log_change(db, row, "pick", "取消精选" if row["picked"] else "设为精选")
+                    continue
+                if target not in TRANSITIONS.get(row["status"], set()):
+                    abort(409, "当前状态不允许执行此操作。")
+                note = (reason.strip() or "未说明原因") if target == "rejected" else ""
+                if target == "deleted":
+                    erase(db, row)
+                    removed.append(row["drawing_key"])
+                else:
+                    db.execute("""
+                        UPDATE signatures SET status = ?, reject_reason = ?, revision = revision + 1,
+                            updated_at = ? WHERE id = ?
+                    """, (target, note, utc_now(), row["id"]))
+                log_change(db, row, "status", f"{row['status']} → {target}" + (f"（{note}）" if note else ""))
+        for key in removed:
+            remove_file(key)
+        return jsonify(count=len(items))
+
+    @app.post("/api/admin/undo")
+    def undo_review():
+        user(admin=True)
+        operation_id = body().get("id")
+        with write() as db:
+            operation = current_undo(db)
+            if not operation or operation["id"] != operation_id:
+                abort(409, "这次审核操作已无法撤销。")
+            row = db.execute("SELECT * FROM signatures WHERE id = ?",
+                             (operation["signature_id"],)).fetchone()
+            db.execute("""
+                UPDATE signatures SET status = ?, reject_reason = ?, revision = revision + 1,
+                    updated_at = ? WHERE id = ?
+            """, (operation["prior_status"], operation["prior_reason"], utc_now(), row["id"]))
+            log_change(db, row, "undo", f"{row['status']} → {operation['prior_status']}")
+        return jsonify(ok=True)
+
+    @app.get("/api/admin/export")
+    def export():
+        user(admin=True)
+        db = database()
+        rows = db.execute("SELECT * FROM signatures WHERE status <> 'deleted' ORDER BY created_at")
+        audit = db.execute("""
+            SELECT signature_id, action, note, created_at FROM moderation_log ORDER BY id
+        """)
+        response = jsonify(exportedAt=utc_now(), entries=[entry(row) for row in rows],
+                           audit=[dict(row) for row in audit])
+        response.headers["Content-Disposition"] = "attachment; filename=signwall.json"
+        return response
+
+    return app
+
+
+if __name__ == "__main__":
+    # Werkzeug's access log would contain remote IPs and OAuth callback query strings.
+    logging.getLogger("werkzeug").setLevel(logging.CRITICAL)
+    create_app().run(host="127.0.0.1", port=int(os.environ.get("SIGNWALL_PORT", "8765")))
