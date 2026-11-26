@@ -1,0 +1,9 @@
+# WorkBuddy 的本地工作资料：项目记忆、本机留底（旧版原型、测试脚本、过程文档）。
+# 这些是本机的工作资料，不是网站源码，不随仓库上传。
+.workbuddy/
+
+# 系统与编辑器产生的杂项文件
+.DS_Store
+Thumbs.db
+desktop.ini
+*.log
