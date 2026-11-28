@@ -141,6 +141,13 @@ def entry(row):
     if row is None:
         return None
     key = row["drawing_key"]
+    raw_strokes = row["strokes_json"] if "strokes_json" in row.keys() else None
+    strokes = None
+    if raw_strokes:
+        try:
+            strokes = json.loads(raw_strokes)
+        except ValueError:
+            strokes = None
     return {
         "id": row["id"], "name": row["name"], "uid": row["uid"],
         "city": row["city"] or "", "years": row["years"], "msg": row["message"],
@@ -148,6 +155,7 @@ def entry(row):
         "rejectReason": row["reject_reason"], "revision": row["revision"],
         "draw": ({"url": f"/api/drawings/{key}.png",
                   "w": row["drawing_width"], "h": row["drawing_height"]} if key else None),
+        "strokes": strokes,
     }
 
 
@@ -185,6 +193,8 @@ def initialize_schema(db):
     schema = (ROOT / "schema.sql").read_text(encoding="utf-8")
     with db:
         db.executescript("BEGIN IMMEDIATE;\n" + schema)
+        if "strokes_json" not in {row[1] for row in db.execute("PRAGMA table_info(signatures)")}:
+            db.execute("ALTER TABLE signatures ADD COLUMN strokes_json TEXT")
         if "qq_number" not in {row[1] for row in db.execute("PRAGMA table_info(claims)")}:
             db.execute("ALTER TABLE claims ADD COLUMN qq_number TEXT")
         danmaku_columns = {row[1] for row in db.execute("PRAGMA table_info(danmaku)")}
@@ -225,6 +235,50 @@ def initialize_schema(db):
             CREATE INDEX IF NOT EXISTS danmaku_recent
             ON danmaku (COALESCE(updated_at, created_at) DESC, id DESC) WHERE archived = 0
         """)
+
+
+def sanitize_strokes(value):
+    if value is None:
+        return None
+    if not isinstance(value, dict):
+        abort(400, "画作笔迹格式无效。")
+    raw_strokes = value.get("strokes")
+    if not isinstance(raw_strokes, list) or not 1 <= len(raw_strokes) <= 80:
+        abort(400, "画作笔迹数量无效。")
+    clean_strokes = []
+    total_points = 0
+    for stroke in raw_strokes:
+        if not isinstance(stroke, list) or not stroke:
+            continue
+        clean_pts = []
+        for pt in stroke:
+            if not isinstance(pt, dict):
+                continue
+            x = pt.get("x")
+            y = pt.get("y")
+            if isinstance(x, bool) or isinstance(y, bool) or not isinstance(x, (int, float)) or not isinstance(y, (int, float)):
+                continue
+            if not (-2.0 <= x <= 2.0 and -2.0 <= y <= 2.0):
+                continue
+            clean_pts.append({"x": round(float(x), 4), "y": round(float(y), 4)})
+            total_points += 1
+            if total_points > 2500:
+                abort(400, "画作笔迹点数过多。")
+        if clean_pts:
+            clean_strokes.append(clean_pts)
+    if not clean_strokes:
+        return None
+    raw_color = value.get("color", "#FFFFFF")
+    color = raw_color.strip().upper() if isinstance(raw_color, str) and re.fullmatch(r"#[0-9a-fA-F]{6}", raw_color.strip()) else "#FFFFFF"
+    raw_width = value.get("strokeWidth", 3.4)
+    if isinstance(raw_width, bool) or not isinstance(raw_width, (int, float)):
+        stroke_width = 3.4
+    else:
+        stroke_width = round(float(max(1.0, min(20.0, raw_width))), 2)
+    encoded = json.dumps({"color": color, "strokeWidth": stroke_width, "strokes": clean_strokes}, separators=(",", ":"))
+    if len(encoded.encode("utf-8")) > 96 * 1024:
+        abort(413, "画作笔迹数据过大。")
+    return encoded
 
 
 def create_app(overrides=None):
@@ -442,8 +496,8 @@ def create_app(overrides=None):
 
     @app.after_request
     def privacy_headers(response):
-        if request.endpoint == "login_art" and response.status_code == 200:
-            # 登录页插画是公开的静态文件，不含任何个人数据，允许浏览器缓存一天
+        if request.endpoint in {"login_art", "static_asset"} and response.status_code in {200, 304}:
+            # Public static assets do not identify visitors.
             response.headers["Cache-Control"] = "public, max-age=86400"
         else:
             response.headers["Cache-Control"] = "private, no-store"
@@ -455,6 +509,16 @@ def create_app(overrides=None):
     def http_error(error):
         return jsonify(error=error.description), error.code
 
+    STATIC_DIR = (ROOT / "static").resolve()
+    STATIC_MIMES = {
+        ".js": "application/javascript; charset=utf-8",
+        ".mjs": "application/javascript; charset=utf-8",
+        ".css": "text/css; charset=utf-8",
+        ".svg": "image/svg+xml",
+        ".png": "image/png",
+        ".json": "application/json; charset=utf-8",
+    }
+
     @app.get("/")
     def home():
         return send_file(ROOT / "index.html")
@@ -463,6 +527,19 @@ def create_app(overrides=None):
     def login_art():
         # 路径写死，不接收用户输入，因此不存在路径穿越的问题
         return send_file(ROOT / "static" / "login-bg.jpg", mimetype="image/jpeg", max_age=86400)
+
+
+    @app.get("/static/wall/<path:filename>", defaults={"directory": "wall"})
+    @app.get("/static/vendor/three/<path:filename>", defaults={"directory": "vendor/three"})
+    def static_asset(filename, directory):
+        root = (STATIC_DIR / directory).resolve()
+        target = (root / filename).resolve()
+        if root not in target.parents or not target.is_file():
+            abort(404)
+        mime = STATIC_MIMES.get(target.suffix.lower())
+        if not mime:
+            abort(404)
+        return send_file(target, mimetype=mime, max_age=86400)
 
     @app.get("/auth/qq")
     def qq_login():
@@ -782,6 +859,7 @@ def create_app(overrides=None):
         if mode not in ("keep", "replace", "remove"):
             abort(400, "画作操作无效。")
         replacement = now_drawing(data.get("drawing")) if mode == "replace" else None
+        replacement_strokes = sanitize_strokes(data.get("drawingStrokes")) if mode == "replace" else None
         ip = request.remote_addr
         if trusted_proxy and ip == trusted_proxy:
             ip = request.headers.get("X-Real-IP")
@@ -794,34 +872,39 @@ def create_app(overrides=None):
                 active = existing if existing and existing["status"] != "deleted" else None
                 if edit_revision != (active["revision"] if active else None):
                     abort(409, "签名已更新。请刷新后再修改。")
-                key, width, height = (active["drawing_key"], active["drawing_width"],
-                                      active["drawing_height"]) if active else (None, None, None)
+                key, width, height, strokes_json = (
+                    active["drawing_key"], active["drawing_width"],
+                    active["drawing_height"], active["strokes_json"]
+                ) if active else (None, None, None, None)
                 if mode != "keep":
                     obsolete_key = key
-                    key, width, height = None, None, None
+                    key, width, height, strokes_json = None, None, None, None
                 if len(fields["msg"]) < 4 and key is None and replacement is None:
                     abort(400, "请写至少四个字，或者留下一幅手绘。")
                 if replacement is not None:
                     png, width, height = replacement
+                    strokes_json = replacement_strokes
                     key = new_key = secrets.token_hex(16)
                     with (drawings_dir / f"{key}.png").open("xb") as file:
                         file.write(png)
                 now = utc_now()
                 signature_id = existing["id"] if existing else secrets.token_hex(16)
-                values = (fields["name"], fields["uid"], city, years, fields["msg"], key, width, height)
+                values = (fields["name"], fields["uid"], city, years, fields["msg"],
+                          key, width, height, strokes_json)
                 if existing:
                     db.execute("""
                         UPDATE signatures SET name = ?, uid = ?, city = ?, years = ?, message = ?,
-                            drawing_key = ?, drawing_width = ?, drawing_height = ?, status = 'pending',
-                            picked = 0, reject_reason = '', revision = revision + 1, updated_at = ?
+                            drawing_key = ?, drawing_width = ?, drawing_height = ?, strokes_json = ?,
+                            status = 'pending', picked = 0, reject_reason = '', revision = revision + 1,
+                            updated_at = ?
                         WHERE id = ?
                     """, (*values, now, signature_id))
                 else:
                     db.execute("""
                         INSERT INTO signatures
                             (name, uid, city, years, message, drawing_key, drawing_width, drawing_height,
-                             status, created_at, updated_at, id, owner_key)
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?)
+                             strokes_json, status, created_at, updated_at, id, owner_key)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?)
                     """, (*values, now, now, signature_id, owner))
                 saved = entry(own_signature(db, owner))
         except Exception:
@@ -833,7 +916,7 @@ def create_app(overrides=None):
     def erase(db, row):
         db.execute("""
             UPDATE signatures SET name = '', uid = '', city = NULL, years = 0, message = '',
-                drawing_key = NULL, drawing_width = NULL, drawing_height = NULL,
+                drawing_key = NULL, drawing_width = NULL, drawing_height = NULL, strokes_json = NULL,
                 status = 'deleted', picked = 0, reject_reason = '', revision = revision + 1,
                 updated_at = ? WHERE id = ?
         """, (utc_now(), row["id"]))
