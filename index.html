@@ -129,9 +129,22 @@
 
   .wall-host{position:relative;padding-bottom:64px}
   .wall-stage{position:relative;background:var(--paper);border:1px solid var(--line2);border-radius:var(--r);box-shadow:0 40px 80px -60px rgba(90,66,40,.45)}
-  .wall-canvas{position:sticky;top:14px;display:block;width:100%;border-radius:var(--r)}
+  .wall-viewport{position:sticky;top:14px;isolation:isolate}
+  .wall-danmaku{position:absolute;inset-block:0;left:50%;width:100vw;transform:translateX(-50%);z-index:0;
+    overflow:hidden;pointer-events:none;user-select:none}
+  .wall-danmaku span{position:absolute;left:0;white-space:nowrap;font-family:var(--hand);
+    font-size:clamp(15px,2vw,22px);font-weight:600;letter-spacing:.09em;line-height:1;color:rgba(137,94,55,.24)}
+  .wall-danmaku span.is-live{color:rgba(145,77,56,.36)}
+  .wall-danmaku span.is-own{color:#8E4B39;outline:1px solid #B96E56;outline-offset:4px;border-radius:4px}
+  .wall-canvas{position:relative;z-index:1;display:block;width:100%;border-radius:var(--r);background:var(--paper)}
   .wall-empty{position:absolute;left:50%;top:170px;transform:translateX(-50%);text-align:center;color:var(--ink2);font-size:14px;background:var(--paper);padding:14px 22px;border-radius:12px;border:1px solid var(--line);white-space:nowrap}
   .wall-tip{position:absolute;left:50%;bottom:78px;transform:translateX(-50%);color:var(--ink3);font-size:12px;pointer-events:none}
+  .danmaku-compose{margin:0 0 12px;padding:9px 14px;background:#FFFCF6;border:1px solid var(--line2);border-radius:12px}
+  .danmaku-compose summary{cursor:pointer;color:var(--ink2);font-size:13.5px}
+  .danmaku-compose summary::marker{color:var(--rose)}
+  .danmaku-choices{display:flex;flex-wrap:wrap;gap:7px;margin:10px 0 4px}
+  .danmaku-choices button:disabled{opacity:.57;cursor:default;transform:none}
+  .danmaku-choices button.is-own{opacity:1;border-color:#B96E56;background:#FAEDE4;color:#8E4B39}
 
   .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:16px;padding-bottom:64px}
   .card{background:#FFFCF7;border:1px solid var(--line);border-radius:var(--r);padding:20px;min-height:210px;display:flex;flex-direction:column;cursor:pointer;transition:.25s;animation:rise .5s cubic-bezier(.2,.8,.2,1) both}
@@ -405,9 +418,9 @@ const Store = (() => {
   const state = {
     entries: [], mine: null, audit: [], undo: null, loggedIn: false, isAdmin: false,
     canWrite: false, code: null, admins: [],
-    qqEnabled: false, localDemo: false,
+    qqEnabled: false, localDemo: false, needsQqNumber: false,
     ui: {
-      mode: 'scatter', q: '', sort: 'new', pickOnly: false, sim: 0, randomOrder: null, listIds: [],
+      mode: 'scatter', q: '', sort: 'new', pickOnly: false, sim: 0, randomOrder: null, listIds: [], danmaku: null,
       adminTab: 'pending', adminSel: -1, checked: new Set(), drawFirst: true, bannerTab: 'names'
     }
   };
@@ -425,7 +438,7 @@ const Store = (() => {
     Object.assign(state, {
       ...remote, entries, mine: remote.mine || null, isAdmin: !!remote.isAdmin,
       canWrite: !!remote.canWrite, code: remote.code || null, admins: remote.admins || [],
-      audit: remote.audit || [], undo: remote.undo || null
+      audit: remote.audit || [], undo: remote.undo || null, needsQqNumber: !!remote.needsQqNumber
     });
     if (!state.loggedIn) state.ui.checked.clear();
     commit();
@@ -677,9 +690,12 @@ function drawItemBody(ctx, it){
 /* ================= 7. 签绘墙 Canvas 视图 ================= */
 function createWallView(host){
   const stage = document.createElement('div'); stage.className = 'wall-stage';
+  const viewport = document.createElement('div'); viewport.className = 'wall-viewport';
+  const danmakuLayer = document.createElement('div'); danmakuLayer.className = 'wall-danmaku';
+  danmakuLayer.setAttribute('aria-hidden', 'true');
   const canvas = document.createElement('canvas'); canvas.className = 'wall-canvas';
   const empty = document.createElement('div'); empty.className = 'wall-empty'; empty.hidden = true;
-  stage.appendChild(canvas); host.appendChild(stage); host.appendChild(empty);
+  viewport.append(danmakuLayer, canvas); stage.appendChild(viewport); host.append(stage, empty);
   const ctx = canvas.getContext('2d');
   let items = [], H = 360, scale = 1, dpr = 1, cssH = 0, raf = 0, hover = null, hi = null, dead = false;
   let born = new Map(), known = null, frameMs = 0, pattern = null, first = true;
@@ -777,6 +793,7 @@ function createWallView(host){
   if (document.fonts && document.fonts.ready) document.fonts.ready.then(requestDraw);
 
   return {
+    danmakuLayer,
     set(list, height, highlight){
       items = list; H = height;
       if (known && highlight === null){
@@ -876,7 +893,9 @@ function footerHTML(){
     return '<footer><div class="wrap"><span class="muted">访客模式 · 只看不写</span>　·　<button type="button" class="btn btn-ghost btn-sm" data-logout>退出并登录</button></div></footer>';
   if (!s.canWrite)
     return '<footer><div class="wrap"><span class="muted">还没核对 QQ 号，暂时只能浏览</span>　·　<a href="#/verify">去核对</a>　·　<button type="button" class="btn btn-ghost btn-sm" data-logout>退出登录</button></div></footer>';
-  return '<footer><div class="wrap"><a href="#/write">写或修改签名</a>　·　<a href="#/mine">我的签名</a>　·　<a href="#/banner">打印与导出</a>　·　<a href="#/admin">管理员入口</a>　·　<button type="button" class="btn btn-ghost btn-sm" data-logout>退出登录</button></div></footer>';
+  return '<footer><div class="wrap"><a href="#/write">写或修改签名</a>　·　<a href="#/mine">我的签名</a>　·　<a href="#/banner">打印与导出</a>　·　<a href="#/admin">管理员入口</a>　·　' +
+    (s.needsQqNumber ? '<a href="#/verify">补录 QQ 号</a>　·　' : '') +
+    '<button type="button" class="btn btn-ghost btn-sm" data-logout>退出登录</button></div></footer>';
 }
 function topHTML(title, sub, backHref, right){
   return '<div class="wrap"><a class="back" href="' + backHref + '"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M15 18l-6-6 6-6"/></svg>返回</a>' +
@@ -941,18 +960,19 @@ function mountGate(){
 
 /* ================= 10b. 核对 QQ 号 ================= */
 function mountVerify(){
-  document.title = '核对 QQ 号 · 致' + CONFIG.person;
-  const demo = Store.get().localDemo;
-  pageShell(topHTML('核对 QQ 号', '水友群名单里的 QQ 号才能写祝福', '#/wall') +
+  const { localDemo, needsQqNumber } = Store.get();
+  const title = needsQqNumber ? '补录 QQ 号' : '核对 QQ 号';
+  document.title = title + ' · 致' + CONFIG.person;
+  pageShell(topHTML(title, needsQqNumber ? '请填写原先核对过的号码' : '水友群名单里的 QQ 号才能写祝福', '#/wall') +
     '<main class="wrap narrow"><div class="code-box"><span>我的识别码</span><code>' + esc(Store.get().code || '') + '</code>' +
     '<button type="button" class="btn btn-sm" id="copyCode">复制</button></div>' +
     '<div class="hint" style="margin:-4px 0 6px">识别码只对应你这个账号，不含 QQ 号。如果核对时提示「已被另一个账号核对」，把它发给管理员处理。</div>' +
     '<form class="form" id="verifyForm">' +
     '<div class="field"><label for="verifyQq">你的 QQ 号</label>' +
     '<input id="verifyQq" type="text" inputmode="numeric" autocomplete="off" maxlength="11" pattern="[1-9][0-9]{4,10}" placeholder="只填数字" required>' +
-    '<div class="hint">只在名单里核对，不保存 QQ 号。核对一次，以后用同一个 QQ 登录就不用再填。</div></div>' +
-    '<button class="btn btn-primary" type="submit">核对</button>' +
-    (demo ? '<div class="verify-demo">本机调试用：填 <code>10001</code> 是本地测试 A，<code>10002</code> 是本地测试 B；<code>99999</code> 不在名单里</div>' : '') +
+    '<div class="hint">核对通过后，你填写的 QQ 号会保存在本站数据库，用于记录账号的核对信息。签绘墙上不会显示这个号码。</div></div>' +
+    '<button class="btn btn-primary" type="submit">' + (needsQqNumber ? '保存 QQ 号' : '核对') + '</button>' +
+    (localDemo ? '<div class="verify-demo">本机调试用：填 <code>10001</code> 是本地测试 A，<code>10002</code> 是本地测试 B；<code>99999</code> 不在名单里</div>' : '') +
     '</form>' +
     '<div class="hint verify-alt">不在名单里？　<button type="button" class="btn btn-ghost btn-sm" data-guest>以访客身份看祝福</button></div>' +
     '</main>' + footerHTML());
@@ -967,7 +987,7 @@ function mountVerify(){
     button.disabled = true;
     try {
       await Store.mutate('/api/verify', 'POST', { qq: document.getElementById('verifyQq').value.trim() });
-      toast('核对通过，可以写祝福了');
+      toast(needsQqNumber ? 'QQ 号已保存' : '核对通过，可以写祝福了');
       location.hash = '#/wall';
     } catch (error) { toast(error.message); }
     finally { button.disabled = false; }
@@ -984,7 +1004,208 @@ function mountVerify(){
   return {};
 }
 
-/* ================= 11. 签绘墙 ================= */
+/* ================= 11. 签绘墙弹幕 ================= */
+const mockDanmaku = (() => {
+  const greetings = ['牛子豪新婚快乐', '祝你们百年好合', '祝你们白头偕老', '愿你们一路并肩',
+    '为你们的婚礼干杯', '祝你们新婚大吉', '愿你们岁岁相伴', '祝你们永结同心',
+    '愿你们永远喜欢彼此', '愿你们一生欢喜'];
+  const wishes = ['三餐四季都有欢笑', '每天都能笑出声', '一起去看更远的风景', '无论去哪儿，总有家可回',
+    '每天都能说声早安', '想做的事都慢慢实现', '平凡的日子也闪闪发亮', '并肩做喜欢的事',
+    '相册里装满笑脸', '每个明天都值得期待', '生活处处有惊喜', '春夏秋冬都自在',
+    '把日子过成喜欢的模样', '有苦一起担，有甜一起尝', '一直有说不完的话', '一起把小日子过得热热闹闹',
+    '一起看好多次日落', '出门有风景，回家有灯光', '永远是彼此最好的队友', '愿以后每年都有今天的笑容'];
+  return greetings.flatMap(greeting => wishes.map(wish => ({ text: greeting + '，' + wish + '！' })));
+})();
+
+function createDanmakuStream(layer){
+  const lanes = [];
+  let dimensions = '', playing = false, demoIndex = 0, liveIndex = 0, cycle = 0;
+  let initialized = false, ownId = null, live = [], pending = [];
+
+  function next(){
+    if (pending.length) return pending.shift();
+    if (live.length && cycle++ % 4 === 0) return live[liveIndex++ % live.length];
+    const item = mockDanmaku[demoIndex];
+    demoIndex = (demoIndex + 73) % mockDanmaku.length;
+    return item;
+  }
+
+  function play(lane, x){
+    const item = next();
+    const node = document.createElement('span');
+    node.textContent = item.text;
+    node.classList.toggle('is-live', !!item.id);
+    node.classList.toggle('is-own', item.id === ownId);
+    node.style.top = lane.top + 'px';
+    layer.append(node);
+    const width = node.offsetWidth;
+    const end = -width - 12;
+    const animation = node.animate(
+      [{ transform: 'translateX(' + x + 'px)' }, { transform: 'translateX(' + end + 'px)' }],
+      { duration: 1000 * (x - end) / lane.speed }
+    );
+    lane.animations.set(animation, { node, item });
+    animation.onfinish = () => { node.remove(); lane.animations.delete(animation); };
+    return width;
+  }
+
+  function queue(lane, x, delay){
+    lane.timer = setTimeout(() => {
+      const width = play(lane, x);
+      queue(lane, x, 1000 * (width + lane.gap) / lane.speed);
+    }, delay);
+  }
+
+  function size(){
+    const width = layer.clientWidth, height = layer.clientHeight;
+    const visible = playing && !document.hidden && width > 0 && height > 0;
+    const wanted = visible ? width + 'x' + height : '';
+    if (wanted === dimensions) return;
+    dimensions = wanted;
+    lanes.splice(0).forEach(lane => {
+      clearTimeout(lane.timer);
+      for (const animation of lane.animations.keys()) animation.cancel();
+    });
+    layer.replaceChildren();
+    if (!visible) return;
+    const count = Math.min(24, Math.ceil(height / 82));
+    const rowHeight = height / count;
+    for (let i = 0; i < count; i++){
+      const top = Math.max(0, Math.round((i + .5) * rowHeight - 11));
+      const lane = { top, speed: 45 + (i * 13 % 21), gap: 52 + (i * 11 % 23),
+        animations: new Map(), timer: 0 };
+      lanes.push(lane);
+      const entry = width + 12;
+      let x = -(i * 103 % 190);
+      while (x < entry) x += play(lane, x) + lane.gap;
+      queue(lane, entry, 1000 * (x - entry) / lane.speed);
+    }
+  }
+  const observer = new ResizeObserver(size);
+  observer.observe(layer);
+  document.addEventListener('visibilitychange', size);
+
+  return {
+    setPlaying(value){ playing = value; size(); },
+    update(recent, mine, posted){
+      const previous = new Map(live.map(item => [item.id, item.text]));
+      live = mine?.text && !recent.some(item => item.id === mine.id) ? [...recent, mine] : recent;
+      const current = new Map(live.map(item => [item.id, item.text]));
+      ownId = mine?.id ?? null;
+      const priority = posted || (!initialized && mine?.text ? mine : null);
+      const additions = initialized ? live.filter(item => item.text !== previous.get(item.id)) : [];
+      const nextUp = new Map();
+      for (const item of [...pending, ...additions.reverse()]){
+        if (item.id !== priority?.id && current.get(item.id) === item.text) nextUp.set(item.id, item);
+      }
+      pending = [...nextUp.values()].slice(-60);
+      if (priority) pending.unshift(priority);
+      initialized = true;
+      for (const lane of lanes){
+        for (const [animation, { node, item }] of lane.animations){
+          if (current.has(item.id) && current.get(item.id) !== item.text){
+            animation.cancel();
+            node.remove();
+            lane.animations.delete(animation);
+          } else {
+            node.classList.toggle('is-own', item.id === ownId);
+          }
+        }
+      }
+    },
+    destroy(){ observer.disconnect(); document.removeEventListener('visibilitychange', size); playing = false; size(); }
+  };
+}
+
+function mountDanmaku(layer, toggle, composer, preferences){
+  const stream = createDanmakuStream(layer);
+  const summary = composer.querySelector('summary');
+  const choices = composer.querySelector('.danmaku-choices');
+  const status = composer.querySelector('[role="status"]');
+  const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+  let scatter = true, canWrite = false, active = true, sending = false, version = 0;
+  let feed = null, signature = '', composerInitialized = false;
+
+  function display(){
+    const enabled = preferences.danmaku ?? !reducedMotion.matches;
+    toggle.textContent = enabled ? '隐藏弹幕' : '显示弹幕';
+    toggle.hidden = !scatter;
+    composer.hidden = !scatter || !canWrite;
+    if (!composer.hidden && feed && !composerInitialized){
+      composer.open = feed.sent.length === 0;
+      composerInitialized = true;
+    }
+    stream.setPlaying(scatter && enabled);
+  }
+
+  function render(){
+    if (!feed) return;
+    const fingerprint = sending + ':' + feed.sent.join(',');
+    if (fingerprint === signature) return;
+    signature = fingerprint;
+    const mine = feed.sent[0];
+    summary.textContent = mine ? '修改我的祝福弹幕' : '发一条祝福弹幕';
+    choices.innerHTML = feed.options.map(option => {
+      const used = mine === option.id;
+      return '<button class="btn btn-sm' + (used ? ' is-own' : '') + '" type="button" data-phrase="' + esc(option.id) + '"' +
+        (used || sending ? ' disabled' : '') + '>' + esc(option.text) + (used ? '（我的）' : '') + '</button>';
+    }).join('');
+    status.textContent = mine ? '点另一句可更改你的祝福。' : '每人可以发一条祝福，发送后可随时更改。';
+  }
+
+  function apply(data){
+    feed = data;
+    stream.update(data.recent, data.mine, data.posted);
+    display();
+    render();
+  }
+
+  async function refresh(){
+    if (sending || !active || document.hidden) return;
+    const requestId = ++version;
+    try {
+      const data = await (await api('/api/danmaku')).json();
+      if (active && requestId === version) apply(data);
+    } catch {
+      if (active && !feed) status.textContent = '暂时无法加载祝福，请稍后重试。';
+    }
+  }
+
+  choices.addEventListener('click', async event => {
+    const button = event.target.closest('[data-phrase]');
+    if (!button || button.disabled || sending || !canWrite) return;
+    const editing = feed.sent.length > 0;
+    sending = true;
+    ++version;
+    render();
+    let refreshNeeded = false;
+    try {
+      const data = await (await api('/api/danmaku', editing ? 'PUT' : 'POST', { phrase: button.dataset.phrase })).json();
+      if (active){ apply(data); toast(editing ? '祝福已更新' : '祝福已发出'); }
+    } catch (error) {
+      if (active){ toast(error.message); }
+      refreshNeeded = error.status === 409 || error.status === 404;
+    } finally {
+      sending = false;
+      if (active) render();
+      if (refreshNeeded) refresh();
+    }
+  });
+  toggle.addEventListener('click', () => {
+    preferences.danmaku = !(preferences.danmaku ?? !reducedMotion.matches);
+    display();
+  });
+  composer.addEventListener('toggle', () => { if (composer.open && !feed) refresh(); });
+  reducedMotion.addEventListener('change', display);
+  const timer = setInterval(refresh, 15000);
+  refresh();
+  return {
+    sync(state){ scatter = state.ui.mode === 'scatter'; canWrite = state.canWrite; display(); },
+    destroy(){ active = false; clearInterval(timer); reducedMotion.removeEventListener('change', display); stream.destroy(); }
+  };
+}
+
+/* 签绘墙 */
 function listVisible(s){
   const q = s.ui.q.trim().toLowerCase();
   let list = s.entries.filter(e => e.status === 'approved');
@@ -1009,12 +1230,16 @@ function mountWall(){
     '<div class="wrap"><div class="toolbar">' +
     '<label class="search"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#A2968A" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg><input type="search" id="q" placeholder="搜昵称、UID、城市或一句话" value="' + esc(s.ui.q) + '"></label>' +
     '<div class="tabs" id="modeTabs"><button class="tab ' + (s.ui.mode === 'scatter' ? 'active' : '') + '" data-mode="scatter">签绘墙</button><button class="tab ' + (s.ui.mode === 'grid' ? 'active' : '') + '" data-mode="grid">整齐</button></div>' +
-    '<div class="tools" id="tools"></div><div class="count" id="count"></div></div><div class="perf" id="perf"></div>' +
+    '<div class="tools" id="tools"></div><button class="chip" type="button" id="danmakuToggle"></button><div class="count" id="count"></div></div><div class="perf" id="perf"></div>' +
+    '<details class="danmaku-compose" id="danmakuCompose" hidden><summary>发一条祝福弹幕</summary>' +
+    '<div class="danmaku-choices"></div><div class="hint" role="status">正在加载祝福…</div></details>' +
     '<div id="scatterHost" class="wall-host"><div class="wall-tip">在墙上滚一滚 · 点任意一笔看全文</div></div>' +
     '<div id="gridHost" class="grid" style="display:none"></div></div>' + footerHTML());
   const scatterHost = document.getElementById('scatterHost'), gridHost = document.getElementById('gridHost');
   const tip = scatterHost.querySelector('.wall-tip');
   const view = createWallView(scatterHost);
+  const danmaku = mountDanmaku(view.danmakuLayer, document.getElementById('danmakuToggle'),
+    document.getElementById('danmakuCompose'), s.ui);
   let lastSim = s.ui.sim, gridSig = '', sentinel = null, shown = 0, gridList = [];
   const pad = n => String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
 
@@ -1075,6 +1300,7 @@ function mountWall(){
     scatterHost.style.display = st.ui.mode === 'scatter' ? '' : 'none';
     gridHost.style.display = st.ui.mode === 'grid' ? '' : 'none';
     tip.style.display = filtering ? 'none' : '';
+    danmaku.sync(st);
   }
   window.__bwWallView = view;   /* 仅供自检脚本使用 */
   sync(s, false);
@@ -1102,7 +1328,7 @@ function mountWall(){
   });
   gridHost.addEventListener('click', e => { const c = e.target.closest('.card'); if (c) location.hash = '#/p/' + c.dataset.id; });
   const un = Store.subscribe(st => sync(st, false));
-  return { destroy(){ un(); view.destroy(); if (sentinel) sentinel.remove(); } };
+  return { destroy(){ un(); danmaku.destroy(); view.destroy(); if (sentinel) sentinel.remove(); } };
 }
 
 /* ================= 12. 详情页 ================= */
@@ -1728,8 +1954,9 @@ function route(){
     case '': page = mountGate(); break;
     case 'wall': page = mountWall(); break;
     case 'p': page = mountDetail(arg); break;
-    // 只有「登录了、有账号码、还不能写」的人才停在核对页；访客和已核对的人去墙
-    case 'verify': if (!s.code || s.canWrite){ location.hash = '#/wall'; return; } page = mountVerify(); break;
+    case 'verify':
+      if (!s.code || (s.canWrite && !s.needsQqNumber)){ location.hash = '#/wall'; return; }
+      page = mountVerify(); break;
     // 访客、还没核对 QQ 号的账号都进不了写页面和管理台，统一给说明
     case 'write': page = s.canWrite ? mountWrite(arg) : mountReadOnly(); break;
     case 'mine': page = s.canWrite ? mountMine(arg) : mountReadOnly(); break;

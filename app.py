@@ -38,6 +38,17 @@ TRANSITIONS = {
 QQ_NUMBER = re.compile(r"[1-9][0-9]{4,10}")
 # 本地演示模式自带的名单：10000 管理员、10001 测试 A、10002 测试 B
 DEMO_ROSTER = frozenset({"10000", "10001", "10002"})
+DANMAKU_LIMIT = 1
+DANMAKU_PHRASES = {
+    "happy": "新婚快乐，百年好合！",
+    "together": "愿你们并肩看遍世界！",
+    "daily": "把平凡的日子过成诗！",
+    "joy": "愿你们天天有糖，常常有笑！",
+    "forever": "白头偕老，岁岁相伴！",
+    "home": "一屋两人，三餐四季！",
+    "cheers": "为你们的幸福干杯！",
+    "mutual": "愿你们永远是彼此的偏爱！",
+}
 
 
 def parse_roster(text):
@@ -170,6 +181,52 @@ def now_drawing(value):
         abort(400, "无法读取这张 PNG 画作。")
 
 
+def initialize_schema(db):
+    schema = (ROOT / "schema.sql").read_text(encoding="utf-8")
+    with db:
+        db.executescript("BEGIN IMMEDIATE;\n" + schema)
+        if "qq_number" not in {row[1] for row in db.execute("PRAGMA table_info(claims)")}:
+            db.execute("ALTER TABLE claims ADD COLUMN qq_number TEXT")
+        danmaku_columns = {row[1] for row in db.execute("PRAGMA table_info(danmaku)")}
+        if "archived" not in danmaku_columns:
+            db.execute("""
+                ALTER TABLE danmaku ADD COLUMN archived INTEGER NOT NULL DEFAULT 0
+                CHECK (archived IN (0, 1))
+            """)
+            db.execute("""
+                UPDATE danmaku SET archived = 1
+                WHERE id NOT IN (SELECT MIN(id) FROM danmaku GROUP BY owner_key)
+            """)
+        if "updated_at" not in danmaku_columns:
+            db.execute("ALTER TABLE danmaku ADD COLUMN updated_at TEXT")
+        # The legacy table-level UNIQUE also matched archived phrases.
+        if any(row[3] == "u" for row in db.execute("PRAGMA index_list(danmaku)")):
+            db.execute("""
+                CREATE TABLE danmaku_editable (
+                    id INTEGER PRIMARY KEY,
+                    owner_key TEXT NOT NULL REFERENCES accounts (owner_key),
+                    phrase_id TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT,
+                    archived INTEGER NOT NULL DEFAULT 0 CHECK (archived IN (0, 1))
+                )
+            """)
+            db.execute("""
+                INSERT INTO danmaku_editable (id, owner_key, phrase_id, created_at, updated_at, archived)
+                SELECT id, owner_key, phrase_id, created_at, updated_at, archived FROM danmaku
+            """)
+            db.execute("DROP TABLE danmaku")
+            db.execute("ALTER TABLE danmaku_editable RENAME TO danmaku")
+        db.execute("""
+            CREATE UNIQUE INDEX IF NOT EXISTS danmaku_one_per_account
+            ON danmaku (owner_key) WHERE archived = 0
+        """)
+        db.execute("""
+            CREATE INDEX IF NOT EXISTS danmaku_recent
+            ON danmaku (COALESCE(updated_at, created_at) DESC, id DESC) WHERE archived = 0
+        """)
+
+
 def create_app(overrides=None):
     app = Flask(__name__, static_folder=None)
     app.config.from_mapping(
@@ -200,8 +257,7 @@ def create_app(overrides=None):
     if len(ownership_key) != 32:
         raise RuntimeError("ownership.key 无效，请从备份恢复")
 
-    # 水友群名单：原始 QQ 号只在启动（或文件更新）时读进内存算一遍 HMAC，
-    # 之后留在内存里的、写进数据库的都只有哈希。
+    # 名单在内存里以哈希匹配。数据库只存本人核对通过后提交的 QQ 号。
     roster_key = hmac.new(ownership_key, b"roster", hashlib.sha256).digest()
     roster = {"mtime": None, "hashes": frozenset(), "count": 0}
 
@@ -261,7 +317,7 @@ def create_app(overrides=None):
     db = connect()
     try:
         db.execute("PRAGMA journal_mode = WAL")
-        db.executescript((ROOT / "schema.sql").read_text(encoding="utf-8"))
+        initialize_schema(db)
     finally:
         db.close()
 
@@ -467,13 +523,10 @@ def create_app(overrides=None):
 
     @app.post("/api/verify")
     def verify_qq():
-        # QQ 互联不返回 QQ 号，所以由本人填一次，服务端拿哈希去名单里对。
-        # 对上就把这个账号记进 claims，以后登录不用再填；对不上什么都不记。
+        # QQ 互联不返回 QQ 号。新用户核对名单，旧用户补录时核对原有的哈希。
         owner = user()
         if owner is None:
             abort(403, "访客不能核对 QQ 号，请先用 QQ 登录。")
-        if can_write(owner):
-            return jsonify(ok=True)
         qq = body().get("qq")
         if not isinstance(qq, str) or not QQ_NUMBER.fullmatch(qq.strip()):
             abort(400, "请输入 5–11 位的 QQ 号，只填数字。")
@@ -484,17 +537,28 @@ def create_app(overrides=None):
             if wait > 0:
                 abort(429, f"试得有点快，请 {int(wait) + 1} 秒后再试。")
         digest = qq_hash(qq)
-        if digest not in roster_hashes():
-            # 一个会话里连着输错会越来越慢，别人没法拿程序一个个试号
-            with lock:
-                value["verify_misses"] += 1
-                value["verify_after"] = time.monotonic() + min(60, 2 ** max(0, value["verify_misses"] - 5))
-            abort(403, "这个 QQ 号不在水友群名单里。请检查有没有输错；如果确实在群里，请联系管理员。")
+        allowed_hashes = roster_hashes()
         with write() as db:
+            claim = db.execute("SELECT qq_hash FROM claims WHERE owner_key = ?", (owner,)).fetchone()
+            problem = None
+            if claim and not hmac.compare_digest(claim["qq_hash"], digest):
+                problem = "请填写原先核对时使用的 QQ 号。"
+            elif not claim and digest not in allowed_hashes:
+                problem = "这个 QQ 号不在水友群名单里。请检查有没有输错；如果确实在群里，请联系管理员。"
+            if problem:
+                with lock:
+                    value["verify_misses"] += 1
+                    value["verify_after"] = time.monotonic() + min(60, 2 ** max(0, value["verify_misses"] - 5))
+                abort(403, problem)
+            if claim:
+                db.execute("""
+                    UPDATE claims SET qq_number = ? WHERE owner_key = ? AND qq_number IS NULL
+                """, (qq, owner))
+                return jsonify(ok=True)
             if db.execute("SELECT 1 FROM claims WHERE qq_hash = ?", (digest,)).fetchone():
                 abort(403, "这个 QQ 号已经被另一个账号核对过了。如果这确实是你的号，请联系管理员。")
-            db.execute("INSERT INTO claims (qq_hash, owner_key, created_at) VALUES (?, ?, ?)",
-                       (digest, owner, utc_now()))
+            db.execute("INSERT INTO claims (qq_hash, owner_key, created_at, qq_number) VALUES (?, ?, ?, ?)",
+                       (digest, owner, utc_now(), qq))
         app.logger.info("Account verified against the roster")
         return jsonify(ok=True)
 
@@ -608,6 +672,9 @@ def create_app(overrides=None):
         scope = "status <> 'deleted'" if admin else "status = 'approved'"
         rows = db.execute(f"SELECT * FROM signatures WHERE {scope} ORDER BY created_at DESC, id")
         mine = own_signature(db, owner) if owner else None
+        needs_qq_number = db.execute(
+            "SELECT 1 FROM claims WHERE owner_key = ? AND qq_number IS NULL", (owner,)
+        ).fetchone() is not None
         audit = []
         admins = []
         undo = None
@@ -626,8 +693,67 @@ def create_app(overrides=None):
                      """)]
         return jsonify(loggedIn=True, isAdmin=admin, entries=[entry(row) for row in rows],
                        mine=entry(mine) if mine and mine["status"] != "deleted" else None,
-                       audit=audit, undo=undo, canWrite=can_write(owner),
+                        audit=audit, undo=undo, canWrite=can_write(owner), needsQqNumber=needs_qq_number,
                        code=owner[:12] if owner else None, admins=admins, **meta)
+
+    def own_danmaku(db, owner):
+        if owner is None:
+            return None
+        return db.execute(
+            "SELECT id, phrase_id FROM danmaku WHERE owner_key = ? AND archived = 0", (owner,)
+        ).fetchone()
+
+    def danmaku_feed(db, owner):
+        recent = [
+            {"id": row["id"], "text": DANMAKU_PHRASES[row["phrase_id"]]}
+            for row in db.execute("""
+                SELECT id, phrase_id FROM danmaku WHERE archived = 0
+                ORDER BY COALESCE(updated_at, created_at) DESC, id DESC LIMIT 60
+            """)
+            if row["phrase_id"] in DANMAKU_PHRASES
+        ]
+        own = own_danmaku(db, owner)
+        mine = {"id": own["id"], "text": DANMAKU_PHRASES.get(own["phrase_id"])} if own else None
+        return dict(
+            options=[{"id": key, "text": text} for key, text in DANMAKU_PHRASES.items()],
+            limit=DANMAKU_LIMIT, sent=[own["phrase_id"]] if own else [],
+            recent=recent, mine=mine,
+        )
+
+    @app.get("/api/danmaku")
+    def read_danmaku():
+        owner = user()
+        db = database()
+        db.execute("BEGIN")
+        return jsonify(danmaku_feed(db, owner))
+
+    @app.route("/api/danmaku", methods=["POST", "PUT"])
+    def save_danmaku():
+        with write() as db:
+            owner = writer()
+            phrase = body().get("phrase")
+            if not isinstance(phrase, str) or phrase not in DANMAKU_PHRASES:
+                abort(400, "请从预设祝福中选择一句。")
+            own = own_danmaku(db, owner)
+            if own and own["phrase_id"] == phrase:
+                return jsonify(danmaku_feed(db, owner))
+            if request.method == "PUT":
+                if not own:
+                    abort(404, "还没有可修改的祝福弹幕。")
+                db.execute(
+                    "UPDATE danmaku SET phrase_id = ?, updated_at = ? WHERE id = ?",
+                    (phrase, utc_now(), own["id"]),
+                )
+            else:
+                if own:
+                    abort(409, "每个账号只能发送一条弹幕。")
+                db.execute(
+                    "INSERT INTO danmaku (owner_key, phrase_id, created_at) VALUES (?, ?, ?)",
+                    (owner, phrase, utc_now()),
+                )
+            result = danmaku_feed(db, owner)
+            result["posted"] = result["mine"]
+        return jsonify(result), 200 if own else 201
 
     def remove_file(key):
         if key:
