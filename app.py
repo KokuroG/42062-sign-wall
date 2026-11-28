@@ -245,13 +245,21 @@ def create_app(overrides=None):
     def secure_cookie():
         return public_origin is not None and request.host.lower() == callback.netloc.lower()
 
-    def sign_in(response, owner, demo_admin=False):
+    def sign_in(response, owner):
+        # owner 为 None 表示只读访客：有会话、能看，但不能写，也不记账号码
         token = secrets.token_urlsafe(32)
+        if owner is not None:
+            now = utc_now()
+            with write() as db:
+                db.execute("""
+                    INSERT INTO accounts (owner_key, first_seen, last_seen) VALUES (?, ?, ?)
+                    ON CONFLICT (owner_key) DO UPDATE SET last_seen = excluded.last_seen
+                """, (owner, now, now))
         with lock:
             prune(sessions)
             sessions.pop(request.cookies.get(session_name), None)
-            sessions[token] = {"owner": owner, "admin": demo_admin,
-                               "expires": time.monotonic() + SESSION_TTL, "admin_after": 0}
+            sessions[token] = {"owner": owner, "expires": time.monotonic() + SESSION_TTL,
+                               "admin_after": 0}
         response.set_cookie(session_name, token, max_age=SESSION_TTL,
                             httponly=True, samesite="Lax", secure=secure_cookie())
         return response
@@ -265,13 +273,31 @@ def create_app(overrides=None):
             sessions.pop(token, None)
         return None
 
+    def is_admin():
+        # 每次都查库，所以移除管理员后对方立刻失去权限，不用等会话过期
+        value = g.session
+        if not value or value["owner"] is None:
+            return False
+        return database().execute("SELECT 1 FROM admins WHERE owner_key = ?",
+                                  (value["owner"],)).fetchone() is not None
+
     def user(admin=False):
         value = g.session
         if not value:
             abort(401, "请先登录。")
-        if admin and not value["admin"]:
+        if admin and not is_admin():
             abort(403, "需要管理员权限。")
         return value["owner"]
+
+    def can_write(owner):
+        # 「谁可以填写」只由这里决定。之后接入水友名单时，只需要改这一个函数。
+        return owner is not None
+
+    def writer():
+        owner = user()
+        if not can_write(owner):
+            abort(403, "访客只能浏览，不能填写祝福。")
+        return owner
 
     def body():
         data = request.get_json()
@@ -357,7 +383,17 @@ def create_app(overrides=None):
         account = body().get("account")
         if account not in ("guest-a", "guest-b", "admin"):
             abort(400, "未知的测试账号。")
-        return sign_in(jsonify(ok=True), owner_key("local-demo", account), account == "admin")
+        owner = owner_key("local-demo", account)
+        if account == "admin":
+            with write() as db:
+                db.execute("INSERT OR IGNORE INTO admins (owner_key, note, created_at) VALUES (?, '本地测试账号', ?)",
+                           (owner, utc_now()))
+        return sign_in(jsonify(ok=True), owner)
+
+    @app.post("/api/guest")
+    def guest_login():
+        # 任何人都可以以访客身份进来看；访客没有账号码，写接口会一律拒绝
+        return sign_in(jsonify(ok=True), None)
 
     @app.post("/api/logout")
     def logout():
@@ -369,7 +405,9 @@ def create_app(overrides=None):
 
     @app.post("/api/admin/login")
     def admin_login():
-        user()
+        owner = user()
+        if owner is None:
+            abort(403, "访客不能登录管理台。")
         password = body().get("password")
         if not config["ADMIN_PASSWORD"]:
             abort(403, "尚未设置管理密码。")
@@ -377,11 +415,40 @@ def create_app(overrides=None):
             if g.session["admin_after"] > time.monotonic():
                 abort(429, "请稍后再试。")
             g.session["admin_after"] = time.monotonic() + 3
-            if not isinstance(password, str) or not hmac.compare_digest(
+        if not isinstance(password, str) or not hmac.compare_digest(
                 password.encode(), config["ADMIN_PASSWORD"].encode()
-            ):
-                abort(403, "管理密码不正确。")
-            g.session["admin"] = True
+        ):
+            abort(403, "管理密码不正确。")
+        # 输对管理密码 = 把当前账号登记为管理员（之后可以在管理台里移除）
+        with write() as db:
+            db.execute("INSERT OR IGNORE INTO admins (owner_key, note, created_at) VALUES (?, '管理密码验证', ?)",
+                       (owner, utc_now()))
+        return jsonify(ok=True)
+
+    @app.post("/api/admin/role")
+    def admin_role():
+        # 管理员之间靠 12 位识别码互相添加、移除。对方必须至少登录过一次。
+        me = user(admin=True)
+        data = body()
+        code, grant = data.get("code"), data.get("admin")
+        if (not isinstance(code, str) or len(code) != 12 or type(grant) is not bool):
+            abort(400, "请填写 12 位识别码。")
+        code = code.strip().lower()
+        if not re.fullmatch(r"[0-9a-f]{12}", code):
+            abort(400, "识别码格式不对。")
+        row = database().execute("SELECT owner_key FROM accounts WHERE substr(owner_key, 1, 12) = ?",
+                                 (code,)).fetchone()
+        if row is None:
+            abort(404, "没有找到这个账号。请让对方先登录一次，再把他「我的签名」页上的识别码发给你。")
+        target = row["owner_key"]
+        if target == me:
+            abort(400, "不能移除自己的管理员身份。")
+        with write() as db:
+            if grant:
+                db.execute("INSERT OR IGNORE INTO admins (owner_key, note, created_at) VALUES (?, '管理员添加', ?)",
+                           (target, utc_now()))
+            else:
+                db.execute("DELETE FROM admins WHERE owner_key = ?", (target,))
         return jsonify(ok=True)
 
     def own_signature(db, owner):
@@ -407,14 +474,16 @@ def create_app(overrides=None):
     @app.get("/api/state")
     def state():
         if not g.session:
-            return jsonify(loggedIn=False, qqEnabled=qq_ready and secure_cookie(),
+            return jsonify(loggedIn=False, qqEnabled=qq_ready and secure_cookie(), canWrite=False,
                            localDemo=config["LOCAL_DEMO"] and local_request())
         db = database()
-        admin = g.session["admin"]
+        owner = g.session["owner"]
+        admin = is_admin()
         scope = "status <> 'deleted'" if admin else "status = 'approved'"
         rows = db.execute(f"SELECT * FROM signatures WHERE {scope} ORDER BY created_at DESC, id")
-        mine = own_signature(db, g.session["owner"])
+        mine = own_signature(db, owner) if owner else None
         audit = []
+        admins = []
         undo = None
         if admin:
             audit = [{"action": row["action"], "targetId": row["signature_id"],
@@ -423,9 +492,16 @@ def create_app(overrides=None):
             row = current_undo(db)
             if row:
                 undo = {"id": row["id"], "name": row["name"], "to": row["status"]}
+            admins = [{"code": item["owner_key"][:12], "name": item["name"] or "", "at": item["created_at"]}
+                     for item in db.execute("""
+                        SELECT a.owner_key, a.created_at, s.name FROM admins a
+                        LEFT JOIN signatures s ON s.owner_key = a.owner_key AND s.status <> 'deleted'
+                        ORDER BY a.created_at, a.owner_key
+                     """)]
         return jsonify(loggedIn=True, isAdmin=admin, entries=[entry(row) for row in rows],
                        mine=entry(mine) if mine and mine["status"] != "deleted" else None,
-                       audit=audit, undo=undo)
+                       audit=audit, undo=undo, canWrite=can_write(owner),
+                       code=owner[:12] if owner else None, admins=admins)
 
     def remove_file(key):
         if key:
@@ -436,7 +512,7 @@ def create_app(overrides=None):
 
     @app.put("/api/mine")
     def save_signature():
-        owner = user()
+        owner = writer()
         data = body()
         fields = {}
         for field, limit in (("name", 24), ("uid", 20), ("msg", 500)):
@@ -512,7 +588,7 @@ def create_app(overrides=None):
 
     @app.delete("/api/mine")
     def delete_signature():
-        owner = user()
+        owner = writer()
         revision = body().get("revision")
         with write() as db:
             row = own_signature(db, owner)
@@ -533,7 +609,7 @@ def create_app(overrides=None):
             "SELECT owner_key, status FROM signatures WHERE drawing_key = ?", (key,)
         ).fetchone()
         if row is None or (row["status"] != "approved" and row["owner_key"] != owner
-                           and not g.session["admin"]):
+                           and not is_admin()):
             abort(404)
         path = drawings_dir / f"{key}.png"
         try:

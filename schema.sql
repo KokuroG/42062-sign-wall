@@ -33,3 +33,18 @@ CREATE TABLE IF NOT EXISTS moderation_log (
     prior_reason TEXT NOT NULL,
     revision_after INTEGER NOT NULL
 );
+
+-- 登录过的账号。只存不可逆的账号码（HMAC），不存 QQ 号、昵称或 openid。
+-- 管理员靠账号码的前 12 位（识别码）互相添加，所以要先在这里记一笔。
+CREATE TABLE IF NOT EXISTS accounts (
+    owner_key TEXT PRIMARY KEY,
+    first_seen TEXT NOT NULL,
+    last_seen TEXT NOT NULL
+);
+
+-- 管理员名单。账号码即 signatures.owner_key，删除一行就收回管理权限。
+CREATE TABLE IF NOT EXISTS admins (
+    owner_key TEXT PRIMARY KEY,
+    note TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+);
