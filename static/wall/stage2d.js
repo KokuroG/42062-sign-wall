@@ -44,7 +44,7 @@ function createTextSvg(name, color) {
   text.setAttribute('font-size', String(fontSize));
   text.setAttribute('font-weight', '600');
   text.setAttribute('font-family', '"KaiTi","STKaiti","Kaiti SC","Noto Serif SC",serif');
-  text.style.filter = `drop-shadow(0 0 6px ${color}55)`;
+  text.style.filter = 'drop-shadow(0 2px 4px rgba(43, 37, 33, 0.12))';
   text.textContent = label;
 
   const swash = document.createElementNS(SVG_NS, 'path');
@@ -317,7 +317,7 @@ export class Stage2D {
         );
         path.setAttribute('stroke-linecap', 'round');
         path.setAttribute('stroke-linejoin', 'round');
-        path.style.filter = `drop-shadow(0 0 6px ${accentColor}55)`;
+        path.style.filter = 'drop-shadow(0 2px 4px rgba(43, 37, 33, 0.12))';
         svg.appendChild(path);
         flipper.appendChild(svg);
       } else if (sig.draw && sig.draw.url) {

@@ -26,8 +26,8 @@ function createTextSignatureTexture(name, color) {
   const fontSize = text.length <= 4 ? 76 : text.length <= 8 ? 58 : 44;
   ctx.font = `600 ${fontSize}px "KaiTi","STKaiti","Kaiti SC","Noto Serif SC","PingFang SC",serif`;
 
-  ctx.shadowColor = `${color}66`;
-  ctx.shadowBlur = 14;
+  ctx.shadowColor = 'rgba(43, 37, 33, 0.14)';
+  ctx.shadowBlur = 8;
   ctx.fillStyle = color;
   ctx.fillText(text, canvas.width / 2, canvas.height * 0.44);
 
@@ -37,7 +37,7 @@ function createTextSignatureTexture(name, color) {
   const x1 = canvas.width / 2 + swashW / 2;
   const yBase = canvas.height * 0.74;
 
-  ctx.shadowBlur = 8;
+  ctx.shadowBlur = 5;
   ctx.strokeStyle = color;
   ctx.lineWidth = 4;
   ctx.lineCap = 'round';
@@ -93,7 +93,7 @@ export class Scene3D {
     const height = Math.max(this.container.clientHeight, 1);
 
     this.scene = new THREE.Scene();
-    this.scene.background = new THREE.Color(0x000000);
+    this.scene.background = new THREE.Color(0xfbf5ea);
 
     this.camera = new THREE.PerspectiveCamera(45, width / height, 0.1, 180);
     this.camera.position.set(0, 0, 18);
@@ -107,14 +107,14 @@ export class Scene3D {
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.container.appendChild(this.renderer.domElement);
 
-    const ambient = new THREE.AmbientLight(0xffffff, 0.72);
+    const ambient = new THREE.AmbientLight(0xffffff, 0.95);
     this.scene.add(ambient);
 
-    const keyLight = new THREE.DirectionalLight(0xffffff, 1.4);
+    const keyLight = new THREE.DirectionalLight(0xffffff, 1.15);
     keyLight.position.set(6, 10, 12);
     this.scene.add(keyLight);
 
-    const rimLight = new THREE.DirectionalLight(0xa8d4ff, 0.85);
+    const rimLight = new THREE.DirectionalLight(0xfff4e0, 0.7);
     rimLight.position.set(-8, -5, -10);
     this.scene.add(rimLight);
 
@@ -258,9 +258,9 @@ export class Scene3D {
     const material = new THREE.MeshStandardMaterial({
       color,
       emissive: color,
-      emissiveIntensity: 0.48,
-      roughness: 0.24,
-      metalness: 0.35
+      emissiveIntensity: 0.12,
+      roughness: 0.35,
+      metalness: 0.15
     });
 
     const dotGeo = new THREE.SphereGeometry(radius, 8, 8);
@@ -587,7 +587,7 @@ export class Scene3D {
       entry.group.scale.setScalar(entry.scaleCurrent);
 
       if (entry.isStandardMat) {
-        const targetEmissive = isHovered ? 0.9 : 0.48;
+        const targetEmissive = isHovered ? 0.28 : 0.12;
         entry.material.emissiveIntensity +=
           (targetEmissive - entry.material.emissiveIntensity) * Math.min(1, dt * 10);
       }

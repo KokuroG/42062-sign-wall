@@ -1,11 +1,11 @@
 export const LUMINOUS_PALETTE = [
-  '#FFFFFF',
-  '#F5D89A',
-  '#D6E4FF',
-  '#8EE8F8',
-  '#FFA3B1',
-  '#CBB8FF',
-  '#9DF0C8'
+  '#3A332C',
+  '#B4433A',
+  '#3F6FA8',
+  '#4A7C59',
+  '#B0743A',
+  '#7A5A9E',
+  '#C4567A'
 ];
 
 export function hashString(str) {
@@ -27,7 +27,7 @@ function createRng(seed) {
 }
 
 /**
- * Brightens dark marker colors from warm paper so strokes glow clearly on pure #000000.
+ * Normalizes ink colors so strokes maintain crisp contrast on warm pale-yellow #FBF5EA.
  */
 export function toLuminousColor(hex, fallbackId) {
   if (typeof hex !== 'string' || !/^#[0-9a-fA-F]{6}$/.test(hex.trim())) {
@@ -38,27 +38,20 @@ export function toLuminousColor(hex, fallbackId) {
   const g = parseInt(clean.slice(3, 5), 16);
   const b = parseInt(clean.slice(5, 7), 16);
 
-  const max = Math.max(r, g, b);
-  const min = Math.min(r, g, b);
   const lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+  if (lum <= 0.68) return clean.toUpperCase();
 
-  // Already bright
-  if (lum >= 0.62) return clean.toUpperCase();
-
-  // Dark neutral ink (e.g. #3A332C) -> crisp white
-  if (max - min < 26) return '#FFFFFF';
-
-  // Chromatic ink -> lift brightness while preserving hue
-  const scale = 248 / Math.max(max, 1);
-  const nr = Math.min(255, Math.round(r * scale * 0.78 + 56));
-  const ng = Math.min(255, Math.round(g * scale * 0.78 + 56));
-  const nb = Math.min(255, Math.round(b * scale * 0.78 + 56));
+  // Darken overly bright colors for crisp readability on #FBF5EA
+  const factor = 0.45;
+  const nr = Math.round(r * factor);
+  const ng = Math.round(g * factor);
+  const nb = Math.round(b * factor);
   const toHex = (v) => v.toString(16).padStart(2, '0').toUpperCase();
   return `#${toHex(nr)}${toHex(ng)}${toHex(nb)}`;
 }
 
 /**
- * Recolors a loaded PNG image so dark strokes become luminous on pure black #000000.
+ * Prepares a loaded PNG image on a clean transparent canvas for #FBF5EA.
  */
 export function buildLuminousImageCanvas(img) {
   const maxDim = 420;
@@ -81,21 +74,12 @@ export function buildLuminousImageCanvas(img) {
       const r = d[i];
       const g = d[i + 1];
       const b = d[i + 2];
-      const max = Math.max(r, g, b);
-      const min = Math.min(r, g, b);
       const lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
 
-      if (lum < 0.62) {
-        if (max - min < 28) {
-          d[i] = 250;
-          d[i + 1] = 248;
-          d[i + 2] = 245;
-        } else {
-          const factor = 248 / Math.max(max, 1);
-          d[i] = Math.min(255, Math.round(r * factor * 0.78 + 56));
-          d[i + 1] = Math.min(255, Math.round(g * factor * 0.78 + 56));
-          d[i + 2] = Math.min(255, Math.round(b * factor * 0.78 + 56));
-        }
+      if (lum > 0.82) {
+        d[i] = Math.round(r * 0.35);
+        d[i + 1] = Math.round(g * 0.35);
+        d[i + 2] = Math.round(b * 0.35);
       }
     }
     ctx.putImageData(imgData, 0, 0);

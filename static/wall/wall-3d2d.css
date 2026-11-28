@@ -1,7 +1,7 @@
-/* ================= Wall Page Full-Black Chrome ================= */
+/* ================= Wall Page Warm Pale-Yellow & White Pill Chrome ================= */
 body.page-wall {
-  background-color: #000000;
-  color: #ffffff;
+  background-color: #fbf5ea;
+  color: #2b2521;
   overflow: hidden;
 }
 
@@ -26,7 +26,7 @@ body.page-wall.wall-mode-list {
   justify-content: space-between;
   gap: 12px;
   pointer-events: none;
-  background: linear-gradient(180deg, rgba(0, 0, 0, 0.86) 0%, rgba(0, 0, 0, 0) 100%);
+  background: linear-gradient(180deg, rgba(251, 245, 234, 0.92) 0%, rgba(251, 245, 234, 0) 100%);
 }
 
 .wall-topbar-left,
@@ -42,19 +42,20 @@ body.page-wall.wall-mode-list {
   justify-content: flex-end;
 }
 
-/* Unified Black-bg White-text White-thin-border Pill & Circle Controls */
+/* Brighter White Pill & Circle Controls */
 .wall-pill,
 .wall-seg {
   display: inline-flex;
   align-items: center;
   height: 36px;
-  background-color: rgba(0, 0, 0, 0.88);
-  color: #ffffff;
-  border: 1px solid rgba(255, 255, 255, 0.56);
+  background-color: rgba(255, 255, 255, 0.94);
+  color: #2b2521;
+  border: 1px solid rgba(226, 214, 194, 0.95);
   border-radius: 999px;
   font-size: 13.5px;
   font-weight: 500;
   white-space: nowrap;
+  box-shadow: 0 2px 10px rgba(90, 66, 40, 0.08);
   backdrop-filter: blur(8px);
 }
 
@@ -69,14 +70,14 @@ body.page-wall.wall-mode-list {
 }
 
 .wall-pill:hover {
-  border-color: #ffffff;
-  background-color: rgba(255, 255, 255, 0.12);
+  border-color: #c8b392;
+  background-color: #ffffff;
 }
 
 .wall-pill.on {
-  background-color: #ffffff;
-  color: #000000;
-  border-color: #ffffff;
+  background-color: #2b2521;
+  color: #ffffff;
+  border-color: #2b2521;
 }
 
 .wall-count-pill {
@@ -84,8 +85,8 @@ body.page-wall.wall-mode-list {
 }
 
 .wall-count-pill:hover {
-  background-color: rgba(0, 0, 0, 0.88);
-  border-color: rgba(255, 255, 255, 0.56);
+  background-color: rgba(255, 255, 255, 0.94);
+  border-color: rgba(226, 214, 194, 0.95);
 }
 
 .wall-seg {
@@ -99,7 +100,7 @@ body.page-wall.wall-mode-list {
   border: 0;
   border-radius: 999px;
   background: transparent;
-  color: rgba(255, 255, 255, 0.78);
+  color: #6e6459;
   font-size: 13.5px;
   font-weight: 500;
   cursor: pointer;
@@ -109,16 +110,16 @@ body.page-wall.wall-mode-list {
 }
 
 .wall-seg-btn:hover {
-  color: #ffffff;
+  color: #2b2521;
 }
 
 .wall-seg-btn.active {
-  background-color: #ffffff;
-  color: #000000;
+  background-color: #2b2521;
+  color: #ffffff;
   font-weight: 600;
 }
 
-/* Collapsible Top-Left Search Circle -> Pill */
+/* Collapsible Top-Left Search Circle -> White Pill */
 .wall-search-pill {
   display: inline-flex;
   align-items: center;
@@ -126,10 +127,11 @@ body.page-wall.wall-mode-list {
   height: 36px;
   padding: 0 9px;
   border-radius: 999px;
-  background-color: rgba(0, 0, 0, 0.88);
-  border: 1px solid rgba(255, 255, 255, 0.56);
-  color: #ffffff;
+  background-color: rgba(255, 255, 255, 0.94);
+  border: 1px solid rgba(226, 214, 194, 0.95);
+  color: #2b2521;
   overflow: hidden;
+  box-shadow: 0 2px 10px rgba(90, 66, 40, 0.08);
   backdrop-filter: blur(8px);
   transition:
     width 240ms cubic-bezier(0.22, 1, 0.36, 1),
@@ -139,7 +141,7 @@ body.page-wall.wall-mode-list {
 
 .wall-search-pill svg {
   flex: none;
-  stroke: #ffffff;
+  stroke: #2b2521;
 }
 
 .wall-search-pill input {
@@ -149,7 +151,7 @@ body.page-wall.wall-mode-list {
   outline: none !important;
   box-shadow: none !important;
   background: transparent !important;
-  color: #ffffff !important;
+  color: #2b2521 !important;
   font-size: 13.5px !important;
   padding: 0 0 0 8px !important;
   opacity: 0;
@@ -158,15 +160,15 @@ body.page-wall.wall-mode-list {
 }
 
 .wall-search-pill input::placeholder {
-  color: rgba(255, 255, 255, 0.52);
+  color: rgba(110, 100, 89, 0.65);
 }
 
 .wall-search-pill:hover,
 .wall-search-pill:focus-within,
 .wall-search-pill.has-value {
   width: 248px;
-  border-color: #ffffff;
-  background-color: rgba(0, 0, 0, 0.94);
+  border-color: #c8b392;
+  background-color: #ffffff;
 }
 
 .wall-search-pill:hover input,
@@ -209,15 +211,14 @@ body.page-wall.wall-mode-list {
 }
 
 .wall-dropdown-menu {
-  background-color: rgba(8, 8, 10, 0.96);
-  border: 1px solid rgba(255, 255, 255, 0.45);
+  background-color: #ffffff;
+  border: 1px solid #e6dac6;
   border-radius: 16px;
   padding: 6px;
   display: flex;
   flex-direction: column;
   gap: 2px;
-  box-shadow: 0 20px 48px rgba(0, 0, 0, 0.85);
-  backdrop-filter: blur(12px);
+  box-shadow: 0 16px 38px rgba(90, 66, 40, 0.16);
 }
 
 .wall-dropdown-item {
@@ -229,7 +230,7 @@ body.page-wall.wall-mode-list {
   border: 0;
   border-radius: 999px;
   background: transparent;
-  color: #ffffff;
+  color: #2b2521;
   font-size: 13.5px;
   text-align: left;
   text-decoration: none;
@@ -241,12 +242,12 @@ body.page-wall.wall-mode-list {
 }
 
 .wall-dropdown-item:hover {
-  background-color: rgba(255, 255, 255, 0.14);
+  background-color: #f6f0e4;
 }
 
 .wall-dropdown-item.is-selected {
-  background-color: #ffffff;
-  color: #000000;
+  background-color: #2b2521;
+  color: #ffffff;
   font-weight: 600;
 }
 
@@ -255,14 +256,14 @@ body.page-wall.wall-mode-list {
   position: relative;
   width: 100vw;
   height: 100dvh;
-  background-color: #000000;
+  background-color: #fbf5ea;
 }
 
 .wall-3d2d-shell {
   position: relative;
   width: 100%;
   height: 100%;
-  background-color: #000000;
+  background-color: #fbf5ea;
   overflow: hidden;
   isolation: isolate;
 }
@@ -270,7 +271,7 @@ body.page-wall.wall-mode-list {
 .wall-3d2d-layer {
   position: absolute;
   inset: 0;
-  background-color: #000000;
+  background-color: #fbf5ea;
   opacity: 0;
   pointer-events: none;
   transition: opacity 220ms cubic-bezier(0.22, 1, 0.36, 1);
@@ -354,12 +355,13 @@ body.page-wall.wall-mode-list {
   transform: translate(-50%, -50%);
   z-index: 15;
   text-align: center;
-  color: #ffffff;
+  color: #2b2521;
   font-size: 14.5px;
-  background-color: #000000;
-  border: 1px solid rgba(255, 255, 255, 0.45);
+  background-color: #ffffff;
+  border: 1px solid #e6dac6;
   border-radius: 999px;
   padding: 10px 22px;
+  box-shadow: 0 12px 28px rgba(43, 37, 33, 0.12);
   white-space: nowrap;
 }
 
@@ -375,7 +377,7 @@ body.page-wall.wall-mode-list {
   overflow: hidden;
   border: 1.5px solid #2a60b2;
   background-color: #2a60b2;
-  box-shadow: 0 18px 40px rgba(0, 0, 0, 0.68);
+  box-shadow: 0 12px 28px rgba(43, 37, 33, 0.14);
   transition:
     transform 180ms cubic-bezier(0.22, 1, 0.36, 1),
     box-shadow 180ms cubic-bezier(0.22, 1, 0.36, 1);
@@ -387,7 +389,7 @@ body.page-wall.wall-mode-list {
 
 .wall-list-grid .sc-card:hover {
   transform: translateY(-3px);
-  box-shadow: 0 24px 52px rgba(0, 0, 0, 0.85);
+  box-shadow: 0 18px 38px rgba(43, 37, 33, 0.22);
 }
 
 .sc-head {
@@ -514,7 +516,7 @@ body.page-wall.wall-mode-list {
 .wall-list-grid {
   width: 100%;
   min-height: 100dvh;
-  background-color: #000000;
+  background-color: #fbf5ea;
   padding: 78px 24px 48px;
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(290px, 1fr));
@@ -526,7 +528,7 @@ body.page-wall.wall-mode-list {
   grid-column: 1 / -1;
   text-align: center;
   padding: 120px 20px;
-  color: rgba(255, 255, 255, 0.72);
+  color: #6e6459;
   font-size: 15px;
   display: flex;
   flex-direction: column;
