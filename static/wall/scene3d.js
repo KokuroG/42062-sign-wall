@@ -564,18 +564,20 @@ export class Scene3D {
       }
 
       if (entry.flipState === 'flipping') {
-        entry.flipProgress = Math.min(1, entry.flipProgress + dt / 0.42);
+        entry.flipProgress = Math.min(1, entry.flipProgress + dt / 0.36);
         const eased = easeOutCubic(entry.flipProgress);
-        entry.group.rotation.y = entry.layout.rotY + eased * Math.PI * 2;
+        entry.group.rotation.y = entry.layout.rotY + eased * Math.PI;
 
         if (entry.flipProgress >= 1) {
           entry.flipState = 'flipped';
-          entry.group.rotation.y = entry.layout.rotY;
+          entry.group.rotation.y = entry.layout.rotY + Math.PI;
           if (isHovered && !this.cardOpened) {
             this.cardOpened = true;
             this.onCardOpen(entry.signature, this._getAnchorScreenPos(entry));
           }
         }
+      } else if (entry.flipState === 'flipped' && isHovered) {
+        entry.group.rotation.y = entry.layout.rotY + Math.PI;
       } else {
         entry.group.rotation.y += (entry.layout.rotY - entry.group.rotation.y) * Math.min(1, dt * 10);
       }

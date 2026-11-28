@@ -214,8 +214,12 @@ export class Stage2D {
       clearTimeout(this.flipFallbackTimer);
       this.flipFallbackTimer = null;
     }
+    if (this._pendingTransCleanup) {
+      this._pendingTransCleanup();
+      this._pendingTransCleanup = null;
+    }
     if (this.activeNode) {
-      this.activeNode.classList.remove('is-flipping', 'is-active');
+      this.activeNode.classList.remove('is-active');
       this.activeNode = null;
     }
     if (this.cardOpened) {
@@ -230,7 +234,7 @@ export class Stage2D {
       this.closeTimer = null;
     }
 
-    if (this.activeNode === nodeEl && (this.cardOpened || nodeEl.classList.contains('is-flipping'))) {
+    if (this.activeNode === nodeEl) {
       return;
     }
 
@@ -249,19 +253,21 @@ export class Stage2D {
       return;
     }
 
-    nodeEl.classList.add('is-flipping');
     const flipper = nodeEl.querySelector('.sig-2d-flipper');
 
-    const onAnimEnd = () => {
+    const onTransEnd = (e) => {
+      if (e.propertyName !== 'transform') return;
       if (this.flipFallbackTimer) {
         clearTimeout(this.flipFallbackTimer);
         this.flipFallbackTimer = null;
       }
+      this._pendingTransCleanup = null;
       openCard();
     };
 
-    flipper.addEventListener('animationend', onAnimEnd, { once: true });
-    this.flipFallbackTimer = setTimeout(onAnimEnd, 450);
+    flipper.addEventListener('transitionend', onTransEnd);
+    this._pendingTransCleanup = () => flipper.removeEventListener('transitionend', onTransEnd);
+    this.flipFallbackTimer = setTimeout(openCard, 380);
   }
 
   render() {

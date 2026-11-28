@@ -891,6 +891,22 @@ function cardHTML(e){
     (e.draw ? '<div class="card-draw"><img src="' + e.draw.url + '" alt="手绘"></div>' : '') +
     '<div class="card-foot"><span>' + esc(e.city || '城市未识别') + (e.years ? ' · 陪伴 ' + e.years + ' 年' : '') + '</span><span>' + shortDate(e.date) + '</span></div></article>';
 }
+function scCardHTML(e){
+  const isReal = e.id && !String(e.id).startsWith('sim-');
+  return '<article class="sc-card' + (isReal ? ' is-clickable' : '') + '" data-id="' + esc(e.id) + '">' +
+    '<div class="sc-head">' +
+      '<div class="sc-avatar" style="background:' + colorFor(e.name) + '">' + esc(firstChar(e.name)) + '</div>' +
+      '<div class="sc-meta">' +
+        '<div class="sc-name-row"><span class="sc-name">' + esc(e.name) + '</span>' + (e.pick ? '<span class="sc-pick">精选</span>' : '') + '</div>' +
+        '<div class="sc-price">152元</div>' +
+      '</div>' +
+    '</div>' +
+    '<div class="sc-body">' +
+      '<p class="sc-msg">' + esc(e.msg || '手绘签名') + '</p>' +
+      '<span class="sc-city">' + esc(e.city || '未知城市') + '</span>' +
+    '</div>' +
+  '</article>';
+}
 function notFound(msg){
   pageShell(topHTML('找不到了', '', '#/wall') + '<div class="wrap"><div class="empty-box">' + esc(msg || '这个页面不存在') + '<br><a class="btn btn-primary" href="#/wall">回到签绘墙</a></div></div>');
   return {};
@@ -945,15 +961,61 @@ function listVisible(s){
 }
 function mountWall(){
   document.title = '签绘墙 · 致' + CONFIG.person;
+  document.body.classList.add('page-wall');
   const s = Store.get();
-  pageShell('<section class="hero"><div class="wrap">' + ornamentHTML() + '<h1>' + esc(CONFIG.person) + '，新婚快乐</h1><p class="sub">两千个人的名字和画，都在这里</p></div></section>' +
-    '<div class="wrap"><div class="toolbar">' +
-    '<label class="search"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#A2968A" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg><input type="search" id="q" placeholder="搜昵称、UID、城市或一句话" value="' + esc(s.ui.q) + '"></label>' +
-    '<div class="tabs" id="modeTabs"><button class="tab ' + (s.ui.mode === 'scatter' ? 'active' : '') + '" data-mode="scatter">签绘墙</button><button class="tab ' + (s.ui.mode === 'grid' ? 'active' : '') + '" data-mode="grid">整齐</button></div>' +
-    '<div class="tools" id="tools"></div><div class="count" id="count"></div></div><div class="perf" id="perf"></div>' +
-    '<div id="scatterHost" class="wall-host"></div>' +
-    '<div id="gridHost" class="grid" style="display:none"></div></div>' + footerHTML());
-  const scatterHost = document.getElementById('scatterHost'), gridHost = document.getElementById('gridHost');
+  pageShell(
+    '<header class="wall-topbar">' +
+      '<div class="wall-topbar-left">' +
+        '<label class="wall-search-pill' + (s.ui.q.trim() ? ' has-value' : '') + '" id="searchPill">' +
+          '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>' +
+          '<input type="search" id="q" placeholder="搜昵称、城市或祝福" value="' + esc(s.ui.q) + '">' +
+        '</label>' +
+      '</div>' +
+      '<div class="wall-topbar-right">' +
+        '<div class="wall-seg" id="dimTabs" role="radiogroup" aria-label="视图维度">' +
+          '<button type="button" class="wall-seg-btn ' + ((s.ui.wallDim || '3d') === '3d' ? 'active' : '') + '" data-dim="3d">3D</button>' +
+          '<button type="button" class="wall-seg-btn ' + (s.ui.wallDim === '2d' ? 'active' : '') + '" data-dim="2d">2D</button>' +
+        '</div>' +
+        '<div class="wall-seg" id="modeTabs">' +
+          '<button type="button" class="wall-seg-btn ' + (s.ui.mode === 'scatter' ? 'active' : '') + '" data-mode="scatter">签绘墙</button>' +
+          '<button type="button" class="wall-seg-btn ' + (s.ui.mode === 'grid' ? 'active' : '') + '" data-mode="grid">列表</button>' +
+        '</div>' +
+        '<button type="button" class="wall-pill ' + (s.ui.pickOnly ? 'on' : '') + '" id="pickBtn" data-act="pick">只看精选</button>' +
+        '<div class="wall-dropdown" id="simMenu">' +
+          '<button type="button" class="wall-pill ' + (s.ui.sim ? 'on' : '') + '" id="simBtn">模拟</button>' +
+          '<div class="wall-dropdown-panel"><div class="wall-dropdown-menu">' +
+            '<button type="button" class="wall-dropdown-item" data-sim="0">关闭模拟</button>' +
+            '<button type="button" class="wall-dropdown-item" data-sim="120">模拟 120 人</button>' +
+            '<button type="button" class="wall-dropdown-item" data-sim="2000">模拟 2000 人</button>' +
+          '</div></div>' +
+        '</div>' +
+        '<span class="wall-pill wall-count-pill" id="count"></span>' +
+        '<div class="wall-dropdown" id="manageMenu">' +
+          '<button type="button" class="wall-pill" id="manageBtn">管理</button>' +
+          '<div class="wall-dropdown-panel"><div class="wall-dropdown-menu">' +
+            '<a class="wall-dropdown-item" href="#/write">写或修改签名</a>' +
+            '<a class="wall-dropdown-item" href="#/mine">我的签名</a>' +
+            '<a class="wall-dropdown-item" href="#/banner">打印与导出</a>' +
+            '<a class="wall-dropdown-item" href="#/admin">管理员入口</a>' +
+            '<button type="button" class="wall-dropdown-item" data-logout>退出登录</button>' +
+          '</div></div>' +
+        '</div>' +
+      '</div>' +
+    '</header>' +
+    '<div id="scatterHost" class="wall-full-host"></div>' +
+    '<div id="gridHost" class="wall-list-grid" style="display:none"></div>'
+  );
+
+  const scatterHost = document.getElementById('scatterHost');
+  const gridHost = document.getElementById('gridHost');
+  const searchPill = document.getElementById('searchPill');
+  const dimTabs = document.getElementById('dimTabs');
+  const modeTabs = document.getElementById('modeTabs');
+  const pickBtn = document.getElementById('pickBtn');
+  const simMenu = document.getElementById('simMenu');
+  const simBtn = document.getElementById('simBtn');
+  const manageMenu = document.getElementById('manageMenu');
+  const manageBtn = document.getElementById('manageBtn');
   let view = null, gridSig = '', sentinel = null, shown = 0, gridList = [];
   const pad = n => String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
 
@@ -961,44 +1023,48 @@ function mountWall(){
     if (view || !window.createWall3D2DView) return;
     view = window.createWall3D2DView(scatterHost, {
       initialMode: Store.get().ui.wallDim || '3d',
-      onModeChange(dim){ Store.get().ui.wallDim = dim; },
+      colorFor,
+      firstChar,
+      onModeChange(dim){
+        Store.get().ui.wallDim = dim;
+        dimTabs.querySelectorAll('[data-dim]').forEach(b => b.classList.toggle('active', b.dataset.dim === dim));
+      },
       onSelect(entry){ location.hash = '#/p/' + entry.id; }
     });
     window.__bwWallView = view;
-    sync(Store.get(), false);
+    sync(Store.get());
   }
   const onWallReady = () => ensure3D2DView();
   window.addEventListener('wall3d2d:ready', onWallReady);
 
-  function toolsHTML(st){
-    if (st.ui.mode === 'scatter'){
-      return '<button class="chip ' + (st.ui.pickOnly ? 'on' : '') + '" data-act="pick">只看精选</button>' +
-        '<button class="chip ' + (st.ui.sim === 120 ? 'on' : '') + '" data-act="sim120">模拟 120 人</button>' +
-        '<button class="chip ' + (st.ui.sim === 2000 ? 'on' : '') + '" data-act="sim2000">模拟 2000 人</button>';
-    }
-    return '<div class="tabs" style="background:#EFE4D2">' +
-      '<button class="tab ' + (st.ui.sort === 'new' ? 'active' : '') + '" data-sort="new">最新</button>' +
-      '<button class="tab ' + (st.ui.sort === 'pick' ? 'active' : '') + '" data-sort="pick">精选</button>' +
-      '<button class="tab ' + (st.ui.sort === 'random' ? 'active' : '') + '" data-sort="random">随机</button></div>';
-  }
   function renderGrid(st){
     const list = listVisible(st);
     const sig = st.ui.mode + '|' + list.map(e => e.id + ':' + e.revision).join(',');
     if (sig === gridSig) return;
     gridSig = sig; gridList = list; shown = 0;
     gridHost.innerHTML = '';
-    if (!list.length){ gridHost.innerHTML = '<div class="empty-box" style="grid-column:1/-1">' + (st.ui.q ? '没找到「' + esc(st.ui.q) + '」' : '还没有内容') + '<br><a class="btn btn-primary" href="#/write">我来写第一句</a></div>'; return; }
+    if (!list.length){
+      gridHost.innerHTML = '<div class="wall-list-empty">' +
+        '<span>' + (st.ui.q ? '没找到「' + esc(st.ui.q) + '」' : '还没有已通过的签名') + '</span>' +
+        '<a class="wall-pill" href="#/write">写或修改签名</a></div>';
+      return;
+    }
     more();
   }
   function more(){
     const frag = document.createElement('div');
     frag.style.display = 'contents';
-    frag.innerHTML = gridList.slice(shown, shown + 48).map(cardHTML).join('');
+    frag.innerHTML = gridList.slice(shown, shown + 48).map(scCardHTML).join('');
     gridHost.appendChild(frag);
     shown += 48;
-    if (shown < gridList.length){ if (!sentinel){ sentinel = document.createElement('div'); sentinel.style.cssText = 'height:10px;grid-column:1/-1'; gridHost.appendChild(sentinel);
-        new IntersectionObserver(es => { if (es.some(x => x.isIntersecting)) more(); }, { rootMargin: '600px' }).observe(sentinel); } }
-    else if (sentinel){ sentinel.remove(); sentinel = null; }
+    if (shown < gridList.length){
+      if (!sentinel){
+        sentinel = document.createElement('div');
+        sentinel.style.cssText = 'height:10px;grid-column:1/-1';
+        gridHost.appendChild(sentinel);
+        new IntersectionObserver(es => { if (es.some(x => x.isIntersecting)) more(); }, { rootMargin: '600px' }).observe(sentinel);
+      }
+    } else if (sentinel){ sentinel.remove(); sentinel = null; }
   }
   function sync(st){
     const approved = st.entries.filter(e => e.status === 'approved');
@@ -1006,8 +1072,11 @@ function mountWall(){
     const visible = listVisible(st);
     st.ui.listIds = visible.map(e => e.id);
     const filtering = !!(st.ui.q.trim() || st.ui.pickOnly);
-    const wallEntries = filtering ? visible : approved.concat(sims);
-    if (st.ui.mode === 'scatter'){
+    const isList = st.ui.mode === 'grid';
+    document.body.classList.toggle('wall-mode-list', isList);
+
+    if (!isList){
+      const wallEntries = filtering ? visible : approved.concat(sims);
       if (view){
         view.set(wallEntries);
         view.setEmpty(!wallEntries.length ? (filtering ? '没找到「' + st.ui.q + '」' : '还没有已上墙的签名') : '');
@@ -1015,40 +1084,87 @@ function mountWall(){
     } else {
       renderGrid(st);
     }
+
     document.getElementById('count').textContent = pad(approved.length) + ' 位已上墙' +
       (st.isAdmin ? ' · ' + st.entries.filter(e => e.status === 'pending').length + ' 条待审' : '');
-    document.getElementById('perf').textContent = '';
-    document.getElementById('tools').innerHTML = toolsHTML(st);
-    document.getElementById('modeTabs').querySelectorAll('.tab').forEach(b => b.classList.toggle('active', b.dataset.mode === st.ui.mode));
-    scatterHost.style.display = st.ui.mode === 'scatter' ? '' : 'none';
-    gridHost.style.display = st.ui.mode === 'grid' ? '' : 'none';
+
+    dimTabs.style.display = isList ? 'none' : '';
+    dimTabs.querySelectorAll('[data-dim]').forEach(b => b.classList.toggle('active', b.dataset.dim === (st.ui.wallDim || '3d')));
+    modeTabs.querySelectorAll('[data-mode]').forEach(b => b.classList.toggle('active', b.dataset.mode === st.ui.mode));
+    pickBtn.classList.toggle('on', !!st.ui.pickOnly);
+    simBtn.classList.toggle('on', !!st.ui.sim);
+    simBtn.textContent = st.ui.sim ? '模拟 ' + st.ui.sim + ' 人' : '模拟';
+    simMenu.querySelectorAll('[data-sim]').forEach(b => b.classList.toggle('is-selected', Number(b.dataset.sim) === (st.ui.sim || 0)));
+
+    scatterHost.style.display = isList ? 'none' : '';
+    gridHost.style.display = isList ? '' : 'none';
   }
   ensure3D2DView();
   sync(s);
 
   let debounce = 0;
   document.getElementById('q').addEventListener('input', e => {
+    searchPill.classList.toggle('has-value', !!e.target.value.trim());
     clearTimeout(debounce);
     debounce = setTimeout(() => { Store.get().ui.q = e.target.value; sync(Store.get()); }, 140);
   });
-  document.getElementById('modeTabs').addEventListener('click', e => {
-    const b = e.target.closest('.tab'); if (!b) return;
+  dimTabs.addEventListener('click', e => {
+    const b = e.target.closest('[data-dim]'); if (!b) return;
+    const dim = b.dataset.dim;
+    Store.get().ui.wallDim = dim;
+    if (view) view.setViewMode(dim);
+    sync(Store.get());
+  });
+  modeTabs.addEventListener('click', e => {
+    const b = e.target.closest('[data-mode]'); if (!b) return;
     Store.get().ui.mode = b.dataset.mode;
     sync(Store.get());
     if (b.dataset.mode === 'scatter' && view) view.show();
   });
-  document.getElementById('tools').addEventListener('click', e => {
-    const b = e.target.closest('[data-act],[data-sort]'); if (!b) return;
+  pickBtn.addEventListener('click', () => {
     const st = Store.get();
-    if (b.dataset.sort){ st.ui.sort = b.dataset.sort; st.ui.randomOrder = null; }
-    else if (b.dataset.act === 'pick') st.ui.pickOnly = !st.ui.pickOnly;
-    else if (b.dataset.act === 'sim120') st.ui.sim = st.ui.sim === 120 ? 0 : 120;
-    else if (b.dataset.act === 'sim2000') st.ui.sim = st.ui.sim === 2000 ? 0 : 2000;
+    st.ui.pickOnly = !st.ui.pickOnly;
     sync(st);
   });
-  gridHost.addEventListener('click', e => { const c = e.target.closest('.card'); if (c) location.hash = '#/p/' + c.dataset.id; });
+  simBtn.addEventListener('click', e => {
+    e.stopPropagation();
+    manageMenu.classList.remove('is-open');
+    simMenu.classList.toggle('is-open');
+  });
+  simMenu.addEventListener('click', e => {
+    const b = e.target.closest('[data-sim]'); if (!b) return;
+    const st = Store.get();
+    st.ui.sim = Number(b.dataset.sim) || 0;
+    simMenu.classList.remove('is-open');
+    sync(st);
+  });
+  manageBtn.addEventListener('click', e => {
+    e.stopPropagation();
+    simMenu.classList.remove('is-open');
+    manageMenu.classList.toggle('is-open');
+  });
+  const onDocClick = e => {
+    if (!simMenu.contains(e.target)) simMenu.classList.remove('is-open');
+    if (!manageMenu.contains(e.target)) manageMenu.classList.remove('is-open');
+  };
+  document.addEventListener('click', onDocClick);
+  gridHost.addEventListener('click', e => {
+    const c = e.target.closest('.sc-card');
+    if (!c) return;
+    const id = c.dataset.id;
+    if (id && !id.startsWith('sim-')) location.hash = '#/p/' + id;
+  });
   const un = Store.subscribe(st => sync(st));
-  return { destroy(){ window.removeEventListener('wall3d2d:ready', onWallReady); un(); if (view) view.destroy(); if (sentinel) sentinel.remove(); } };
+  return {
+    destroy(){
+      document.body.classList.remove('page-wall', 'wall-mode-list');
+      document.removeEventListener('click', onDocClick);
+      window.removeEventListener('wall3d2d:ready', onWallReady);
+      un();
+      if (view) view.destroy();
+      if (sentinel) sentinel.remove();
+    }
+  };
 }
 
 /* ================= 12. 详情页 ================= */

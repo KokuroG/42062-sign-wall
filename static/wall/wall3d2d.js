@@ -2,30 +2,43 @@ import { Scene3D } from './scene3d.js';
 import { Stage2D } from './stage2d.js';
 
 const MAX_RENDER_NODES = 160;
+const AVATAR_FALLBACK_COLORS = [
+  '#B08D57',
+  '#B96E56',
+  '#7E8C6A',
+  '#8A7BA3',
+  '#5E7F93',
+  '#B08A6A',
+  '#9C6B58',
+  '#6E7F6B'
+];
+
+function defaultColorFor(name) {
+  let h = 2166136261;
+  const s = String(name || '');
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return AVATAR_FALLBACK_COLORS[(h >>> 0) % AVATAR_FALLBACK_COLORS.length];
+}
+
+function defaultFirstChar(name) {
+  return String(name || '').trim().charAt(0) || '·';
+}
 
 /**
  * Mounts the pure-black 3D/2D floating signature wall inside host container.
  */
 export function createWall3D2DView(host, options = {}) {
   const onSelect = options.onSelect || (() => {});
+  const colorFor = options.colorFor || defaultColorFor;
+  const firstChar = options.firstChar || defaultFirstChar;
   const initialMode = options.initialMode === '2d' ? '2d' : '3d';
-  const radioName = `wall-dim-${Math.random().toString(36).slice(2, 8)}`;
 
   const shell = document.createElement('div');
   shell.className = 'wall-3d2d-shell';
   shell.innerHTML = `
-    <div class="wall-3d2d-toolbar">
-      <div class="wall-3d2d-switch" role="radiogroup" aria-label="视图维度">
-        <label class="wall-3d2d-option">
-          <input type="radio" name="${radioName}" value="3d" ${initialMode === '3d' ? 'checked' : ''}>
-          <span>3D</span>
-        </label>
-        <label class="wall-3d2d-option">
-          <input type="radio" name="${radioName}" value="2d" ${initialMode === '2d' ? 'checked' : ''}>
-          <span>2D</span>
-        </label>
-      </div>
-    </div>
     <div class="wall-3d2d-layer wall-stage-3d ${initialMode === '3d' ? 'is-active' : ''}" aria-label="3D签绘空间"></div>
     <div class="wall-3d2d-layer wall-stage-2d ${initialMode === '2d' ? 'is-active' : ''}" aria-label="2D签绘画布"></div>
     <div class="wall-3d2d-empty" hidden></div>
@@ -37,23 +50,33 @@ export function createWall3D2DView(host, options = {}) {
   const stage3dEl = shell.querySelector('.wall-stage-3d');
   const stage2dEl = shell.querySelector('.wall-stage-2d');
   const emptyEl = shell.querySelector('.wall-3d2d-empty');
-  const modeRadios = shell.querySelectorAll(`input[name="${radioName}"]`);
 
   const hoverCardEl = document.createElement('aside');
-  hoverCardEl.className = 'wall-hover-card';
+  hoverCardEl.className = 'wall-hover-card sc-card';
   hoverCardEl.setAttribute('aria-hidden', 'true');
   hoverCardEl.innerHTML = `
-    <div class="wall-hover-card-accent"></div>
-    <div class="wall-hover-card-body">
-      <div class="wall-hover-card-nickname"></div>
-      <p class="wall-hover-card-blessing"></p>
+    <div class="sc-head">
+      <div class="sc-avatar"></div>
+      <div class="sc-meta">
+        <div class="sc-name-row">
+          <span class="sc-name"></span>
+          <span class="sc-pick" hidden>精选</span>
+        </div>
+        <div class="sc-price">152元</div>
+      </div>
+    </div>
+    <div class="sc-body">
+      <p class="sc-msg"></p>
+      <span class="sc-city"></span>
     </div>
   `;
   document.body.appendChild(hoverCardEl);
 
-  const cardAccentEl = hoverCardEl.querySelector('.wall-hover-card-accent');
-  const cardNicknameEl = hoverCardEl.querySelector('.wall-hover-card-nickname');
-  const cardBlessingEl = hoverCardEl.querySelector('.wall-hover-card-blessing');
+  const cardAvatarEl = hoverCardEl.querySelector('.sc-avatar');
+  const cardNameEl = hoverCardEl.querySelector('.sc-name');
+  const cardPickEl = hoverCardEl.querySelector('.sc-pick');
+  const cardMsgEl = hoverCardEl.querySelector('.sc-msg');
+  const cardCityEl = hoverCardEl.querySelector('.sc-city');
 
   let currentMode = initialMode;
   let activeCardSig = null;
@@ -63,13 +86,13 @@ export function createWall3D2DView(host, options = {}) {
     if (!anchor) return;
     const vw = window.innerWidth;
     const vh = window.innerHeight;
-    const cardWidth = hoverCardEl.offsetWidth || 276;
-    const cardHeight = hoverCardEl.offsetHeight || 110;
+    const cardWidth = hoverCardEl.offsetWidth || 296;
+    const cardHeight = hoverCardEl.offsetHeight || 168;
 
     const clampedLeft = Math.max(16, Math.min(vw - cardWidth - 16, anchor.x - cardWidth / 2));
-    let top = anchor.y + 4;
+    let top = anchor.y + 6;
     if (top + cardHeight > vh - 16) {
-      top = Math.max(16, vh - cardHeight - 16);
+      top = Math.max(64, vh - cardHeight - 16);
     }
 
     hoverCardEl.style.left = `${Math.round(clampedLeft)}px`;
@@ -78,9 +101,14 @@ export function createWall3D2DView(host, options = {}) {
 
   function openHoverCard(sig, anchor) {
     activeCardSig = sig;
-    cardAccentEl.style.backgroundColor = sig.accentColor || '#FFFFFF';
-    cardNicknameEl.textContent = sig.name || '';
-    cardBlessingEl.textContent = sig.msg || '';
+    const name = sig.name || '匿名';
+    cardAvatarEl.style.backgroundColor = colorFor(name);
+    cardAvatarEl.textContent = firstChar(name);
+    cardNameEl.textContent = name;
+    cardPickEl.hidden = !sig.pick;
+    cardMsgEl.textContent = sig.msg || '手绘签名';
+    cardCityEl.textContent = sig.city || '未知城市';
+
     const isReal = sig.id && !String(sig.id).startsWith('sim-');
     hoverCardEl.classList.toggle('is-clickable', !!isReal);
     positionHoverCard(anchor);
@@ -152,22 +180,11 @@ export function createWall3D2DView(host, options = {}) {
     scene3d.setActive(is3d);
     stage2d.setActive(!is3d);
 
-    modeRadios.forEach((r) => {
-      r.checked = r.value === next;
-    });
-
     if (options.onModeChange) options.onModeChange(next);
   }
 
-  modeRadios.forEach((radio) => {
-    radio.addEventListener('change', () => {
-      if (radio.checked) setViewMode(radio.value);
-    });
-  });
-
   function selectDisplayEntries(entries) {
     if (entries.length <= MAX_RENDER_NODES) return entries;
-    // Always prioritize real approved entries first, then simulated entries up to cap
     const real = [];
     const sim = [];
     for (const e of entries) {
