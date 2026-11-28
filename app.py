@@ -291,7 +291,11 @@ def create_app(overrides=None):
 
     @app.after_request
     def privacy_headers(response):
-        response.headers["Cache-Control"] = "private, no-store"
+        if request.endpoint == "login_art" and response.status_code == 200:
+            # 登录页插画是公开的静态文件，不含任何个人数据，允许浏览器缓存一天
+            response.headers["Cache-Control"] = "public, max-age=86400"
+        else:
+            response.headers["Cache-Control"] = "private, no-store"
         response.headers["Referrer-Policy"] = "no-referrer"
         response.headers["X-Content-Type-Options"] = "nosniff"
         return response
@@ -303,6 +307,11 @@ def create_app(overrides=None):
     @app.get("/")
     def home():
         return send_file(ROOT / "index.html")
+
+    @app.get("/static/login-bg.jpg")
+    def login_art():
+        # 路径写死，不接收用户输入，因此不存在路径穿越的问题
+        return send_file(ROOT / "static" / "login-bg.jpg", mimetype="image/jpeg", max_age=86400)
 
     @app.get("/auth/qq")
     def qq_login():
