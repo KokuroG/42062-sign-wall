@@ -52,6 +52,44 @@ function createTextSignatureTexture(name, color) {
   return tex;
 }
 
+function drawCenterTitleCanvas(canvas, text) {
+  const ctx = canvas.getContext('2d');
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  ctx.font =
+    '200 176px "Source Han Sans SC","Noto Sans SC","PingFang SC","DengXian Light","Microsoft YaHei Light",sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = 'rgba(43, 37, 33, 0.86)';
+
+  const chars = Array.from(text);
+  const tracking = 54;
+  const widths = chars.map((ch) => (ch === ' ' ? 72 : ctx.measureText(ch).width + tracking));
+  const totalWidth = widths.reduce((sum, w) => sum + w, 0) - tracking;
+  let cursorX = (canvas.width - totalWidth) / 2;
+  const centerY = canvas.height / 2;
+
+  for (let i = 0; i < chars.length; i++) {
+    const ch = chars[i];
+    const w = widths[i];
+    if (ch !== ' ') {
+      ctx.fillText(ch, cursorX + (w - tracking) / 2, centerY);
+    }
+    cursorX += w;
+  }
+}
+
+function createCenterTitleTexture(text) {
+  const canvas = document.createElement('canvas');
+  canvas.width = 2600;
+  canvas.height = 280;
+  drawCenterTitleCanvas(canvas, text);
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  return { canvas, tex };
+}
+
 export class Scene3D {
   constructor(container, callbacks = {}) {
     this.container = container;
@@ -122,11 +160,21 @@ export class Scene3D {
     this.controls.enableDamping = true;
     this.controls.dampingFactor = 0.06;
     this.controls.minDistance = 3.5;
-    this.controls.maxDistance = 68;
+    this.controls.maxDistance = 85;
     this.controls.enablePan = true;
 
     this.worldGroup = new THREE.Group();
     this.scene.add(this.worldGroup);
+
+    const { canvas: titleCanvas, tex: titleTex } = createCenterTitleTexture('千言万语  新婚快乐');
+    this.titleTexture = titleTex;
+    if (document.fonts && document.fonts.ready) {
+      document.fonts.ready.then(() => {
+        if (this.dead) return;
+        drawCenterTitleCanvas(titleCanvas, '千言万语  新婚快乐');
+        titleTex.needsUpdate = true;
+      });
+    }
   }
 
   _bindEvents() {
@@ -178,7 +226,7 @@ export class Scene3D {
       const hits = this.raycaster.intersectObjects(this.hitMeshes, false);
       if (hits.length > 0) {
         const hitEntry = hits[0].object.userData.entry;
-        if (hitEntry && hitEntry.signature) {
+        if (hitEntry && !hitEntry.isTitle && hitEntry.signature) {
           this.onSelect(hitEntry.signature);
         }
       }
@@ -436,6 +484,63 @@ export class Scene3D {
     return entry;
   }
 
+  _buildCenterTitleEntry() {
+    const group = new THREE.Group();
+    const titleH = 2.05;
+    const titleW = titleH * (2600 / 280);
+
+    const mat = new THREE.MeshBasicMaterial({
+      map: this.titleTexture,
+      transparent: true,
+      side: THREE.DoubleSide,
+      depthWrite: false
+    });
+    const mesh = new THREE.Mesh(new THREE.PlaneGeometry(titleW, titleH), mat);
+    group.add(mesh);
+
+    const hitMesh = new THREE.Mesh(
+      new THREE.PlaneGeometry(titleW * 0.78, titleH * 0.88),
+      new THREE.MeshBasicMaterial({
+        transparent: true,
+        opacity: 0,
+        depthWrite: false,
+        side: THREE.DoubleSide
+      })
+    );
+    group.add(hitMesh);
+
+    group.position.set(0, 0, 0);
+    group.rotation.set(0, 0, 0);
+    this.worldGroup.add(group);
+
+    const entry = {
+      isTitle: true,
+      signature: null,
+      layout: {
+        x: 0,
+        y: 0,
+        z: 0,
+        rotX: 0,
+        rotY: 0,
+        floatPhase: 0,
+        floatSpeed: 0.65,
+        floatAmp: 0.08
+      },
+      group,
+      hitMesh,
+      material: mat,
+      isStandardMat: false,
+      halfHeight: titleH * 0.5,
+      flipState: 'idle',
+      flipProgress: 0,
+      scaleCurrent: 1
+    };
+
+    hitMesh.userData.entry = entry;
+    this.hitMeshes.push(hitMesh);
+    return entry;
+  }
+
   setSignatures(list) {
     this._clearHoverImmediate();
     this._disposeEntries();
@@ -444,6 +549,8 @@ export class Scene3D {
     const height = Math.max(this.container.clientHeight, 1);
     const { nodes, bounds } = computeSpatialLayout(list, width, height);
     this.currentBounds = bounds;
+
+    this.entries.push(this._buildCenterTitleEntry());
 
     for (let i = 0; i < list.length; i++) {
       this.entries.push(this._buildEntryObject(list[i], nodes[i]));
@@ -522,14 +629,16 @@ export class Scene3D {
         if (this.reducedMotion) {
           hitEntry.flipState = 'flipped';
           hitEntry.flipProgress = 1;
-          this.cardOpened = true;
-          this.onCardOpen(hitEntry.signature, this._getAnchorScreenPos(hitEntry));
+          if (!hitEntry.isTitle) {
+            this.cardOpened = true;
+            this.onCardOpen(hitEntry.signature, this._getAnchorScreenPos(hitEntry));
+          }
         } else {
           hitEntry.flipState = 'flipping';
           hitEntry.flipProgress = 0;
         }
       }
-      this.renderer.domElement.style.cursor = 'pointer';
+      this.renderer.domElement.style.cursor = hitEntry.isTitle ? 'default' : 'pointer';
     } else {
       this.renderer.domElement.style.cursor = 'grab';
       if (this.hoveredEntry && !this.isPointerOverCard) {
@@ -571,7 +680,7 @@ export class Scene3D {
         if (entry.flipProgress >= 1) {
           entry.flipState = 'flipped';
           entry.group.rotation.y = entry.layout.rotY + Math.PI;
-          if (isHovered && !this.cardOpened) {
+          if (isHovered && !this.cardOpened && !entry.isTitle) {
             this.cardOpened = true;
             this.onCardOpen(entry.signature, this._getAnchorScreenPos(entry));
           }
@@ -582,7 +691,7 @@ export class Scene3D {
         entry.group.rotation.y += (entry.layout.rotY - entry.group.rotation.y) * Math.min(1, dt * 10);
       }
 
-      const targetScale = isHovered ? 1.09 : 1.0;
+      const targetScale = isHovered ? (entry.isTitle ? 1.05 : 1.09) : 1.0;
       entry.scaleCurrent += (targetScale - entry.scaleCurrent) * Math.min(1, dt * 12);
       entry.group.scale.setScalar(entry.scaleCurrent);
 
@@ -593,7 +702,7 @@ export class Scene3D {
       }
     }
 
-    if (this.hoveredEntry && this.cardOpened) {
+    if (this.hoveredEntry && this.cardOpened && !this.hoveredEntry.isTitle) {
       this.onCardTrack(this._getAnchorScreenPos(this.hoveredEntry));
     }
 
@@ -606,6 +715,9 @@ export class Scene3D {
     cancelAnimationFrame(this.rafId);
     this._clearHoverImmediate();
     this._disposeEntries();
+    if (this.titleTexture) {
+      this.titleTexture.dispose();
+    }
 
     const dom = this.renderer.domElement;
     this.controls.removeEventListener('start', this._onControlStart);

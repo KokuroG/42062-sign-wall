@@ -96,129 +96,157 @@ export function buildLuminousImageCanvas(img) {
 export function computeSpatialLayout(entries, viewportWidth, viewportHeight) {
   const count = entries.length;
   if (count === 0) {
-    return { nodes: [], bounds: { halfWidth: 5, halfHeight: 3.5, maxZ: 2.5 } };
+    return {
+      nodes: [],
+      bounds: { halfWidth: 7.5, halfHeight: 3.6, maxZ: 2.5 }
+    };
   }
 
   const aspect = Math.max(0.45, viewportWidth / Math.max(viewportHeight, 1));
-  const cols = Math.max(1, Math.round(Math.sqrt(count * aspect)));
-  const rows = Math.max(1, Math.ceil(count / cols));
+  const rxClear = 4.8;
+  const ryClear = 1.75;
+  const rzClear = 1.9;
 
-  const spanX = count === 1 ? 3.2 : Math.max(8.5, cols * 2.55);
-  const spanY = count === 1 ? 2.4 : Math.max(5.8, rows * 2.1);
-  const cellW = spanX / cols;
-  const cellH = spanY / rows;
-
-  const slots = [];
-  for (let r = 0; r < rows; r++) {
-    for (let c = 0; c < cols; c++) {
-      slots.push({ r, c });
+  function enforceCenterClearance(node) {
+    const q =
+      (node.x / rxClear) * (node.x / rxClear) +
+      (node.y / ryClear) * (node.y / ryClear) +
+      (node.z / rzClear) * (node.z / rzClear);
+    if (q < 1) {
+      if (q < 0.0001) {
+        node.y = ryClear + 0.6;
+        return;
+      }
+      const scale = 1.06 / Math.sqrt(q);
+      node.x *= scale;
+      node.y *= scale;
+      node.z *= scale;
     }
   }
 
-  const shuffleRng = createRng(98765 + count * 131);
-  for (let i = slots.length - 1; i > 0; i--) {
-    const j = Math.floor(shuffleRng() * (i + 1));
-    [slots[i], slots[j]] = [slots[j], slots[i]];
-  }
-
-  const jitterFactor = count > 120 ? 0.36 : 0.58;
-  const zSpread = count > 80 ? 8.5 : 5.8;
+  // Omnidirectional 3D random radial distribution radiating outward from center (0, 0, 0)
+  const goldenAngle = Math.PI * (3 - Math.sqrt(5));
+  const minR = count <= 6 ? 2.5 : 3.1;
+  const maxR = count <= 6 ? 4.4 : Math.max(5.8, Math.cbrt(count) * 2.55);
 
   const nodes = entries.map((entry, idx) => {
     const rng = createRng(hashString(entry.id || `sig-${idx}`));
-    const slot = slots[idx % slots.length];
 
-    const jitterX = count === 1 ? 0 : (rng() - 0.5) * cellW * jitterFactor;
-    const jitterY = count === 1 ? 0 : (rng() - 0.5) * cellH * jitterFactor;
+    const baseT = (idx + 0.5) / count;
+    const baseYDir = 1 - 2 * baseT;
+    const basePhi = Math.acos(Math.max(-1, Math.min(1, baseYDir))) + (rng() - 0.5) * 0.44;
+    const baseTheta = goldenAngle * idx + (rng() - 0.5) * 0.65;
 
-    const baseX = -spanX / 2 + (slot.c + 0.5) * cellW + jitterX;
-    const baseY = spanY / 2 - (slot.r + 0.5) * cellH + jitterY;
-    const z = count === 1 ? 0 : (rng() - 0.5) * zSpread;
+    const sinPhi = Math.sin(basePhi);
+    const dx = sinPhi * Math.cos(baseTheta);
+    const dy = Math.cos(basePhi);
+    const dz = sinPhi * Math.sin(baseTheta);
 
-    return {
+    const shellT = Math.cbrt((idx + 0.35 + rng() * 0.5) / Math.max(count, 1));
+    const radius = minR + shellT * (maxR - minR);
+
+    const node = {
       id: entry.id,
-      x: baseX,
-      y: baseY,
-      z,
+      x: dx * radius * 1.18,
+      y: dy * radius * 0.92,
+      z: dz * radius * 1.0,
       rotX: (rng() - 0.5) * 0.22,
       rotY: (rng() - 0.5) * 0.26,
       floatPhase: rng() * Math.PI * 2,
       floatSpeed: 0.55 + rng() * 0.45,
       floatAmp: 0.08 + rng() * 0.06
     };
+    enforceCenterClearance(node);
+    return node;
   });
 
-  // Refined XY repulsion for moderate counts
-  if (count > 1 && count <= 120) {
-    const minDistX = 2.05;
-    const minDistY = 1.35;
-    for (let iter = 0; iter < 32; iter++) {
+  // 3D minimum-distance separation pass for <= 160 nodes while preserving center clearance
+  if (count > 1 && count <= 160) {
+    const minDist = count <= 24 ? 2.6 : 2.15;
+    for (let iter = 0; iter < 24; iter++) {
       for (let i = 0; i < nodes.length; i++) {
         for (let j = i + 1; j < nodes.length; j++) {
           const a = nodes[i];
           const b = nodes[j];
           const dx = a.x - b.x;
           const dy = a.y - b.y;
-          const nx = dx / minDistX;
-          const ny = dy / minDistY;
-          const distSq = nx * nx + ny * ny;
-          if (distSq < 1 && distSq > 0.00001) {
+          const dz = a.z - b.z;
+          const distSq = dx * dx + dy * dy + dz * dz;
+          if (distSq < minDist * minDist && distSq > 0.00001) {
             const dist = Math.sqrt(distSq);
-            const push = (1 - dist) * 0.35;
-            const ux = nx / dist;
-            const uy = ny / dist;
-            a.x += ux * push * minDistX;
-            a.y += uy * push * minDistY;
-            b.x -= ux * push * minDistX;
-            b.y -= uy * push * minDistY;
+            const push = ((minDist - dist) / dist) * 0.35;
+            a.x += dx * push;
+            a.y += dy * push;
+            a.z += dz * push;
+            b.x -= dx * push;
+            b.y -= dy * push;
+            b.z -= dz * push;
           }
         }
+        enforceCenterClearance(nodes[i]);
       }
     }
   }
 
-  let minX = Infinity;
-  let maxX = -Infinity;
-  let minY = Infinity;
-  let maxY = -Infinity;
-  let maxZ = -Infinity;
-
+  let halfWidth = 7.4;
+  let halfHeight = 3.5;
+  let maxZ = 2.5;
   for (const n of nodes) {
-    if (n.x < minX) minX = n.x;
-    if (n.x > maxX) maxX = n.x;
-    if (n.y < minY) minY = n.y;
-    if (n.y > maxY) maxY = n.y;
-    if (n.z > maxZ) maxZ = n.z;
+    halfWidth = Math.max(halfWidth, Math.abs(n.x) + 1.45);
+    halfHeight = Math.max(halfHeight, Math.abs(n.y) + 1.1);
+    maxZ = Math.max(maxZ, Math.abs(n.z) + 1.15);
   }
 
-  const centerX = (minX + maxX) / 2;
-  const centerY = (minY + maxY) / 2;
-  for (const n of nodes) {
-    n.x -= centerX;
-    n.y -= centerY;
-  }
-
-  const halfWidth = Math.max(Math.abs(minX - centerX), Math.abs(maxX - centerX), 1.4) + 1.35;
-  const halfHeight = Math.max(Math.abs(minY - centerY), Math.abs(maxY - centerY), 1.0) + 0.95;
-
+  // Independent 2D stratified placement with center sanctuary for "有一说一 感谢相遇"
   const padLeft = viewportWidth < 600 ? 0.14 : 0.09;
   const padRight = viewportWidth < 600 ? 0.86 : 0.91;
-  const padTop = viewportWidth < 600 ? 0.14 : 0.14;
-  const padBottom = viewportWidth < 600 ? 0.88 : 0.89;
+  const padTop = viewportWidth < 600 ? 0.14 : 0.13;
+  const padBottom = viewportWidth < 600 ? 0.89 : 0.9;
 
-  for (const n of nodes) {
-    if (count === 1) {
-      n.x2d = 0.5;
-      n.y2d = 0.5;
-    } else {
-      const normX = (n.x + halfWidth) / (2 * halfWidth);
-      const normY = 1 - (n.y + halfHeight) / (2 * halfHeight);
-      n.x2d = padLeft + normX * (padRight - padLeft);
-      n.y2d = padTop + normY * (padBottom - padTop);
+  const centerClearX = 0.36;
+  const centerClearY = viewportWidth < 600 ? 0.115 : 0.125;
+
+  let cols2d = Math.max(2, Math.round(Math.sqrt(count * aspect * 1.15)));
+  let rows2d = Math.max(2, Math.ceil((count + 4) / cols2d));
+  let slots2d = [];
+
+  while (true) {
+    slots2d = [];
+    for (let r = 0; r < rows2d; r++) {
+      for (let c = 0; c < cols2d; c++) {
+        const sx = padLeft + ((c + 0.5) / cols2d) * (padRight - padLeft);
+        const sy = padTop + ((r + 0.5) / rows2d) * (padBottom - padTop);
+        if (Math.abs(sx - 0.5) < centerClearX && Math.abs(sy - 0.5) < centerClearY) {
+          continue;
+        }
+        slots2d.push({ x: sx, y: sy });
+      }
     }
+    if (slots2d.length >= count) break;
+    cols2d++;
+    rows2d++;
   }
 
-  // Screen-space 2D repulsion for moderate counts so nodes stay crisp and well separated
+  const rng2d = createRng(54321 + count * 97);
+  for (let i = slots2d.length - 1; i > 0; i--) {
+    const j = Math.floor(rng2d() * (i + 1));
+    [slots2d[i], slots2d[j]] = [slots2d[j], slots2d[i]];
+  }
+
+  const cellW2d = (padRight - padLeft) / cols2d;
+  const cellH2d = (padBottom - padTop) / rows2d;
+  for (let i = 0; i < nodes.length; i++) {
+    const slot = slots2d[i];
+    const r = createRng(hashString(`2d:${entries[i].id || i}`));
+    let x2d = slot.x + (r() - 0.5) * cellW2d * 0.42;
+    let y2d = slot.y + (r() - 0.5) * cellH2d * 0.42;
+    if (Math.abs(x2d - 0.5) < centerClearX && Math.abs(y2d - 0.5) < centerClearY) {
+      y2d = y2d >= 0.5 ? 0.5 + centerClearY + 0.02 : 0.5 - centerClearY - 0.02;
+    }
+    nodes[i].x2d = Math.max(padLeft, Math.min(padRight, x2d));
+    nodes[i].y2d = Math.max(padTop, Math.min(padBottom, y2d));
+  }
+
   if (count > 1 && count <= 120) {
     const scaleBias = count > 40 ? 0.72 : 1;
     const nodeW =
@@ -250,6 +278,13 @@ export function computeSpatialLayout(entries, viewportWidth, viewportHeight) {
             b.y2d -= uy * push * sepY;
           }
         }
+        if (
+          Math.abs(nodes[i].x2d - 0.5) < centerClearX &&
+          Math.abs(nodes[i].y2d - 0.5) < centerClearY
+        ) {
+          nodes[i].y2d =
+            nodes[i].y2d >= 0.5 ? 0.5 + centerClearY + 0.02 : 0.5 - centerClearY - 0.02;
+        }
         nodes[i].x2d = Math.max(padLeft, Math.min(padRight, nodes[i].x2d));
         nodes[i].y2d = Math.max(padTop, Math.min(padBottom, nodes[i].y2d));
       }
@@ -261,7 +296,7 @@ export function computeSpatialLayout(entries, viewportWidth, viewportHeight) {
     bounds: {
       halfWidth,
       halfHeight,
-      maxZ: Math.max(maxZ, 2.2)
+      maxZ
     }
   };
 }
@@ -273,5 +308,5 @@ export function computeCameraDistance(bounds, fovDeg, aspect) {
 
   const distForHeight = bounds.halfHeight / tanHalfV;
   const distForWidth = bounds.halfWidth / tanHalfH;
-  return Math.max(5.5, Math.max(distForHeight, distForWidth) * 1.18 + bounds.maxZ);
+  return Math.max(6.5, Math.max(distForHeight, distForWidth) * 1.15 + bounds.maxZ * 0.65);
 }

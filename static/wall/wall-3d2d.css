@@ -183,6 +183,13 @@ body.page-wall.wall-mode-list {
   position: relative;
   display: inline-flex;
   align-items: center;
+  z-index: 1;
+}
+
+.wall-dropdown:hover,
+.wall-dropdown:focus-within,
+.wall-dropdown.is-open {
+  z-index: 50;
 }
 
 .wall-dropdown-panel {
@@ -304,6 +311,28 @@ body.page-wall.wall-mode-list {
   position: absolute;
   inset: 0;
   transform-origin: 0 0;
+}
+
+.wall-2d-title-node {
+  z-index: 1;
+  cursor: default;
+}
+
+.wall-2d-center-title {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  justify-content: center;
+  gap: 0.72em;
+  font-family: "Source Han Sans SC", "Noto Sans SC", "PingFang SC", "DengXian Light", "Microsoft YaHei Light", sans-serif;
+  font-weight: 200;
+  font-size: clamp(38px, 6.2vw, 96px);
+  line-height: 1.25;
+  letter-spacing: 0.28em;
+  text-indent: 0.28em;
+  color: rgba(43, 37, 33, 0.82);
+  white-space: nowrap;
+  user-select: none;
 }
 
 .sig-2d-node {
@@ -594,6 +623,15 @@ body.page-wall.wall-mode-list {
   .wall-search-pill:focus-within,
   .wall-search-pill.has-value {
     width: 170px;
+  }
+
+  .wall-2d-center-title {
+    font-size: 30px;
+    letter-spacing: 0.24em;
+    text-indent: 0.24em;
+    flex-wrap: wrap;
+    row-gap: 0.35em;
+    max-width: 88vw;
   }
 
   .wall-list-grid {
