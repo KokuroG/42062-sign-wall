@@ -893,12 +893,13 @@ function cardHTML(e){
 }
 function scCardHTML(e){
   const isReal = e.id && !String(e.id).startsWith('sim-');
-  return '<article class="sc-card' + (isReal ? ' is-clickable' : '') + '" data-id="' + esc(e.id) + '">' +
+  const isPicked = !!e.pick;
+  return '<article class="sc-card' + (isPicked ? ' is-picked' : '') + (isReal ? ' is-clickable' : '') + '" data-id="' + esc(e.id) + '">' +
     '<div class="sc-head">' +
       '<div class="sc-avatar" style="background:' + colorFor(e.name) + '">' + esc(firstChar(e.name)) + '</div>' +
       '<div class="sc-meta">' +
-        '<div class="sc-name-row"><span class="sc-name">' + esc(e.name) + '</span>' + (e.pick ? '<span class="sc-pick">精选</span>' : '') + '</div>' +
-        '<div class="sc-price">152元</div>' +
+        '<div class="sc-name-row"><span class="sc-name">' + esc(e.name) + '</span>' + (isPicked ? '<span class="sc-pick">精选</span>' : '') + '</div>' +
+        '<div class="sc-price">' + (isPicked ? '1520元' : '152元') + '</div>' +
       '</div>' +
     '</div>' +
     '<div class="sc-body">' +

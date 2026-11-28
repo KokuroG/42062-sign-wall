@@ -481,6 +481,28 @@ body.page-wall.wall-mode-list {
   color: rgba(212, 224, 244, 0.72);
 }
 
+.sc-card.is-picked {
+  border-color: #c83333;
+  background-color: #c83333;
+}
+
+.sc-card.is-picked .sc-head {
+  background-color: #fff2f2;
+}
+
+.sc-card.is-picked .sc-pick {
+  color: #c83333;
+  background-color: rgba(200, 51, 51, 0.14);
+}
+
+.sc-card.is-picked .sc-body {
+  background-color: #c83333;
+}
+
+.sc-card.is-picked .sc-city {
+  color: rgba(255, 228, 228, 0.78);
+}
+
 /* Floating Hover Pop-Out Card in 签绘墙 Mode */
 .wall-hover-card {
   position: fixed;

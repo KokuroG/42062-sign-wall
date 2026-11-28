@@ -75,6 +75,7 @@ export function createWall3D2DView(host, options = {}) {
   const cardAvatarEl = hoverCardEl.querySelector('.sc-avatar');
   const cardNameEl = hoverCardEl.querySelector('.sc-name');
   const cardPickEl = hoverCardEl.querySelector('.sc-pick');
+  const cardPriceEl = hoverCardEl.querySelector('.sc-price');
   const cardMsgEl = hoverCardEl.querySelector('.sc-msg');
   const cardCityEl = hoverCardEl.querySelector('.sc-city');
 
@@ -102,14 +103,17 @@ export function createWall3D2DView(host, options = {}) {
   function openHoverCard(sig, anchor) {
     activeCardSig = sig;
     const name = sig.name || '匿名';
+    const isPicked = !!sig.pick;
     cardAvatarEl.style.backgroundColor = colorFor(name);
     cardAvatarEl.textContent = firstChar(name);
     cardNameEl.textContent = name;
-    cardPickEl.hidden = !sig.pick;
+    cardPickEl.hidden = !isPicked;
+    cardPriceEl.textContent = isPicked ? '1520元' : '152元';
     cardMsgEl.textContent = sig.msg || '手绘签名';
     cardCityEl.textContent = sig.city || '未知城市';
 
     const isReal = sig.id && !String(sig.id).startsWith('sim-');
+    hoverCardEl.classList.toggle('is-picked', isPicked);
     hoverCardEl.classList.toggle('is-clickable', !!isReal);
     positionHoverCard(anchor);
     hoverCardEl.setAttribute('aria-hidden', 'false');
