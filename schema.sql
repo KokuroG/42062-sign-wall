@@ -9,6 +9,7 @@ CREATE TABLE IF NOT EXISTS signatures (
     drawing_key TEXT UNIQUE,
     drawing_width INTEGER,
     drawing_height INTEGER,
+    strokes_json TEXT,
     status TEXT NOT NULL CHECK (status IN ('pending', 'approved', 'rejected', 'hidden', 'deleted')),
     picked INTEGER NOT NULL DEFAULT 0 CHECK (picked IN (0, 1)),
     reject_reason TEXT NOT NULL DEFAULT '',

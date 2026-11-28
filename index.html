@@ -6,6 +6,16 @@
 <meta name="robots" content="noindex,nofollow">
 <meta name="referrer" content="no-referrer">
 <title>致牛子豪 · 来自两千个人的签绘墙</title>
+<script type="importmap">
+{
+  "imports": {
+    "three": "/static/vendor/three/three.module.js",
+    "three/addons/": "/static/vendor/three/"
+  }
+}
+</script>
+<link rel="stylesheet" href="/static/wall/wall-3d2d.css">
+<script type="module" src="/static/wall/wall3d2d.js"></script>
 <style>
   :root{
     --bg:#FBF5EA; --paper:#FFFCF6; --ink:#2B2521; --ink2:#6E6459; --ink3:#A2968A;
@@ -364,7 +374,7 @@ const Store = (() => {
     entries: [], mine: null, audit: [], undo: null, loggedIn: false, isAdmin: false,
     qqEnabled: false, localDemo: false,
     ui: {
-      mode: 'scatter', q: '', sort: 'new', pickOnly: false, sim: 0, randomOrder: null, listIds: [],
+      mode: 'scatter', wallDim: '3d', q: '', sort: 'new', pickOnly: false, sim: 0, randomOrder: null, listIds: [],
       adminTab: 'pending', adminSel: -1, checked: new Set(), drawFirst: true, bannerTab: 'names'
     }
   };
@@ -813,6 +823,44 @@ function createPad(canvas, onChange){
     hasInk: () => strokes.length > 0,
     setColor(c){ color = c; }, setSize(s){ sizeV = s; },
     export(){ return this.hasInk() ? cropInk(canvas, Math.round(12 * dpr)) : null; },
+    exportStrokes(){
+      if (!this.hasInk()) return null;
+      let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity, totalPts = 0;
+      for (const s of strokes){
+        for (const p of s.pts){
+          if (p.x < minX) minX = p.x; if (p.x > maxX) maxX = p.x;
+          if (p.y < minY) minY = p.y; if (p.y > maxY) maxY = p.y;
+          totalPts++;
+        }
+      }
+      if (!Number.isFinite(minX) || totalPts === 0) return null;
+      const cx = (minX + maxX) / 2, cy = (minY + maxY) / 2;
+      const w = Math.max(maxX - minX, 12), h = Math.max(maxY - minY, 12);
+      const scale = Math.min(1.85 / w, 0.88 / h);
+      const step = totalPts > 2000 ? Math.ceil(totalPts / 2000) : 1;
+      const normStrokes = [];
+      for (const s of strokes.slice(0, 80)){
+        if (!s.pts.length) continue;
+        const pts = [];
+        for (let i = 0; i < s.pts.length; i += step){
+          const p = s.pts[i];
+          pts.push({ x: +((p.x - cx) * scale).toFixed(4), y: +((p.y - cy) * scale).toFixed(4) });
+        }
+        const last = s.pts[s.pts.length - 1];
+        const lastNorm = { x: +((last.x - cx) * scale).toFixed(4), y: +((last.y - cy) * scale).toFixed(4) };
+        if (pts.length === 0 || pts[pts.length - 1].x !== lastNorm.x || pts[pts.length - 1].y !== lastNorm.y){
+          pts.push(lastNorm);
+        }
+        if (pts.length) normStrokes.push(pts);
+      }
+      if (!normStrokes.length) return null;
+      const lastStroke = strokes[strokes.length - 1];
+      return {
+        color: lastStroke ? lastStroke.color : color,
+        strokeWidth: +Math.max(2.4, Math.min(5.5, (lastStroke ? lastStroke.size : sizeV) * 0.48)).toFixed(2),
+        strokes: normStrokes
+      };
+    },
     destroy(){ canvas.removeEventListener('pointerdown', down); canvas.removeEventListener('pointermove', move);
       canvas.removeEventListener('pointerup', up); canvas.removeEventListener('pointercancel', up); window.removeEventListener('resize', resize); }
   };
@@ -903,13 +951,24 @@ function mountWall(){
     '<label class="search"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#A2968A" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg><input type="search" id="q" placeholder="搜昵称、UID、城市或一句话" value="' + esc(s.ui.q) + '"></label>' +
     '<div class="tabs" id="modeTabs"><button class="tab ' + (s.ui.mode === 'scatter' ? 'active' : '') + '" data-mode="scatter">签绘墙</button><button class="tab ' + (s.ui.mode === 'grid' ? 'active' : '') + '" data-mode="grid">整齐</button></div>' +
     '<div class="tools" id="tools"></div><div class="count" id="count"></div></div><div class="perf" id="perf"></div>' +
-    '<div id="scatterHost" class="wall-host"><div class="wall-tip">在墙上滚一滚 · 点任意一笔看全文</div></div>' +
+    '<div id="scatterHost" class="wall-host"></div>' +
     '<div id="gridHost" class="grid" style="display:none"></div></div>' + footerHTML());
   const scatterHost = document.getElementById('scatterHost'), gridHost = document.getElementById('gridHost');
-  const tip = scatterHost.querySelector('.wall-tip');
-  const view = createWallView(scatterHost);
-  let lastSim = s.ui.sim, gridSig = '', sentinel = null, shown = 0, gridList = [];
+  let view = null, gridSig = '', sentinel = null, shown = 0, gridList = [];
   const pad = n => String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+
+  function ensure3D2DView(){
+    if (view || !window.createWall3D2DView) return;
+    view = window.createWall3D2DView(scatterHost, {
+      initialMode: Store.get().ui.wallDim || '3d',
+      onModeChange(dim){ Store.get().ui.wallDim = dim; },
+      onSelect(entry){ location.hash = '#/p/' + entry.id; }
+    });
+    window.__bwWallView = view;
+    sync(Store.get(), false);
+  }
+  const onWallReady = () => ensure3D2DView();
+  window.addEventListener('wall3d2d:ready', onWallReady);
 
   function toolsHTML(st){
     if (st.ui.mode === 'scatter'){
@@ -941,48 +1000,42 @@ function mountWall(){
         new IntersectionObserver(es => { if (es.some(x => x.isIntersecting)) more(); }, { rootMargin: '600px' }).observe(sentinel); } }
     else if (sentinel){ sentinel.remove(); sentinel = null; }
   }
-  function sync(st, scrollFirst){
+  function sync(st){
     const approved = st.entries.filter(e => e.status === 'approved');
     const sims = st.ui.sim ? Sim.entries(st.ui.sim) : [];
-    const t0 = performance.now();
-    WallLayout.add(approved.concat(sims));
-    const keep = new Set(approved.map(e => e.id)); sims.forEach(e => keep.add(e.id));
-    WallLayout.retain(keep);
-    const tLayout = performance.now() - t0;
-    if (st.ui.sim !== lastSim){ lastSim = st.ui.sim; window.scrollTo(0, 0); }
     const visible = listVisible(st);
     st.ui.listIds = visible.map(e => e.id);
     const filtering = !!(st.ui.q.trim() || st.ui.pickOnly);
-    const hi = filtering ? new Set(visible.map(e => e.id)) : null;
+    const wallEntries = filtering ? visible : approved.concat(sims);
     if (st.ui.mode === 'scatter'){
-      view.set(WallLayout.items(), WallLayout.H(), hi);
-      view.setEmpty(filtering && !visible.length ? '没找到「' + st.ui.q + '」' : '');
-      if (scrollFirst && visible.length) view.scrollTo(visible[0].id);
-    } else { renderGrid(st); view.set(WallLayout.items(), WallLayout.H(), null); }
+      if (view){
+        view.set(wallEntries);
+        view.setEmpty(!wallEntries.length ? (filtering ? '没找到「' + st.ui.q + '」' : '还没有已上墙的签名') : '');
+      }
+    } else {
+      renderGrid(st);
+    }
     document.getElementById('count').textContent = pad(approved.length) + ' 位已上墙' +
       (st.isAdmin ? ' · ' + st.entries.filter(e => e.status === 'pending').length + ' 条待审' : '');
-    document.getElementById('perf').textContent = st.ui.sim ? '排版 ' + WallLayout.items().length + ' 条用时 ' + tLayout.toFixed(0) + ' ms · 上一帧绘制 ' + view.frameMs().toFixed(1) + ' ms' : '';
-    requestAnimationFrame(() => { if (st.ui.sim) document.getElementById('perf').textContent = '排版 ' + WallLayout.items().length + ' 条用时 ' + tLayout.toFixed(0) + ' ms · 上一帧绘制 ' + view.frameMs().toFixed(1) + ' ms'; });
+    document.getElementById('perf').textContent = '';
     document.getElementById('tools').innerHTML = toolsHTML(st);
     document.getElementById('modeTabs').querySelectorAll('.tab').forEach(b => b.classList.toggle('active', b.dataset.mode === st.ui.mode));
     scatterHost.style.display = st.ui.mode === 'scatter' ? '' : 'none';
     gridHost.style.display = st.ui.mode === 'grid' ? '' : 'none';
-    tip.style.display = filtering ? 'none' : '';
   }
-  window.__bwWallView = view;   /* 仅供自检脚本使用 */
-  sync(s, false);
-  if (s.ui.q.trim()) setTimeout(() => { const v = listVisible(Store.get()); if (v.length) view.scrollTo(v[0].id); }, 60);
+  ensure3D2DView();
+  sync(s);
 
   let debounce = 0;
   document.getElementById('q').addEventListener('input', e => {
     clearTimeout(debounce);
-    debounce = setTimeout(() => { Store.get().ui.q = e.target.value; sync(Store.get(), true); }, 140);
+    debounce = setTimeout(() => { Store.get().ui.q = e.target.value; sync(Store.get()); }, 140);
   });
   document.getElementById('modeTabs').addEventListener('click', e => {
     const b = e.target.closest('.tab'); if (!b) return;
     Store.get().ui.mode = b.dataset.mode;
-    sync(Store.get(), false);
-    if (b.dataset.mode === 'scatter') view.show();
+    sync(Store.get());
+    if (b.dataset.mode === 'scatter' && view) view.show();
   });
   document.getElementById('tools').addEventListener('click', e => {
     const b = e.target.closest('[data-act],[data-sort]'); if (!b) return;
@@ -991,11 +1044,11 @@ function mountWall(){
     else if (b.dataset.act === 'pick') st.ui.pickOnly = !st.ui.pickOnly;
     else if (b.dataset.act === 'sim120') st.ui.sim = st.ui.sim === 120 ? 0 : 120;
     else if (b.dataset.act === 'sim2000') st.ui.sim = st.ui.sim === 2000 ? 0 : 2000;
-    sync(st, true);
+    sync(st);
   });
   gridHost.addEventListener('click', e => { const c = e.target.closest('.card'); if (c) location.hash = '#/p/' + c.dataset.id; });
-  const un = Store.subscribe(st => sync(st, false));
-  return { destroy(){ un(); view.destroy(); if (sentinel) sentinel.remove(); } };
+  const un = Store.subscribe(st => sync(st));
+  return { destroy(){ window.removeEventListener('wall3d2d:ready', onWallReady); un(); if (view) view.destroy(); if (sentinel) sentinel.remove(); } };
 }
 
 /* ================= 12. 详情页 ================= */
@@ -1065,6 +1118,7 @@ function mountWrite(editId){
     if (!name){ toast('写个昵称吧'); return; }
     if (!Number.isInteger(years) || years < 0 || years > 40){ toast('陪伴年数须为 0–40 的整数'); return; }
     const draw = pad.export();
+    const drawingStrokes = draw ? pad.exportStrokes() : null;
     if (Array.from(msg).length < 4 && !draw && (!editing?.draw || removeDrawing)){
       toast('再多写几个字，或者画一笔'); return;
     }
@@ -1073,7 +1127,8 @@ function mountWrite(editId){
       const saved = await Store.mutate('/api/mine', 'PUT', {
         name, msg, uid, years, revision: editing?.revision ?? null,
         drawingMode: draw ? 'replace' : removeDrawing ? 'remove' : 'keep',
-        drawing: draw?.url
+        drawing: draw?.url,
+        drawingStrokes
       });
       toast(editing ? '已保存，重新等待审核' : '提交成功，等待审核');
       location.hash = '#/mine/' + saved.id;
