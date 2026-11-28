@@ -35,6 +35,27 @@ TRANSITIONS = {
     "rejected": {"pending", "deleted"},
     "hidden": {"approved", "deleted"},
 }
+QQ_NUMBER = re.compile(r"[1-9][0-9]{4,10}")
+# 本地演示模式自带的名单：10000 管理员、10001 测试 A、10002 测试 B
+DEMO_ROSTER = frozenset({"10000", "10001", "10002"})
+
+
+def parse_roster(text):
+    # 名单文件一行一个 QQ 号，空行和 # 开头的注释行忽略。其余内容一律报错：
+    # 宁可启动失败，也不要把时间戳之类的数字悄悄当成 QQ 号放进来。
+    numbers, bad = set(), []
+    for number, line in enumerate(text.lstrip("\ufeff").splitlines(), 1):
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        if QQ_NUMBER.fullmatch(line):
+            numbers.add(line)
+        else:
+            bad.append(number)
+    if bad:
+        shown = "、".join(map(str, bad[:5]))
+        raise ValueError(f"第 {shown} 行不是 QQ 号（共 {len(bad)} 行有问题）")
+    return numbers
 
 
 def utc_now():
@@ -159,6 +180,7 @@ def create_app(overrides=None):
         GEOIP_DB=os.environ.get("GEOIP_DB", ""),
         TRUSTED_PROXY_IP=os.environ.get("TRUSTED_PROXY_IP", ""),
         ADMIN_PASSWORD=os.environ.get("SIGNWALL_ADMIN_PASSWORD", ""),
+        ROSTER=os.environ.get("SIGNWALL_ROSTER", ""),
         LOCAL_DEMO=os.environ.get("SIGNWALL_LOCAL_DEMO") == "1",
         MAX_CONTENT_LENGTH=512 * 1024,
     )
@@ -177,6 +199,44 @@ def create_app(overrides=None):
     ownership_key = secret_path.read_bytes()
     if len(ownership_key) != 32:
         raise RuntimeError("ownership.key 无效，请从备份恢复")
+
+    # 水友群名单：原始 QQ 号只在启动（或文件更新）时读进内存算一遍 HMAC，
+    # 之后留在内存里的、写进数据库的都只有哈希。
+    roster_key = hmac.new(ownership_key, b"roster", hashlib.sha256).digest()
+    roster = {"mtime": None, "hashes": frozenset(), "count": 0}
+
+    def qq_hash(qq):
+        return hmac.new(roster_key, qq.encode("ascii"), hashlib.sha256).hexdigest()
+
+    def load_roster():
+        path = config["ROSTER"]
+        try:
+            mtime = os.stat(path).st_mtime_ns
+            numbers = parse_roster(Path(path).read_text(encoding="utf-8"))
+        except (OSError, ValueError) as error:
+            if roster["mtime"] is None:
+                raise RuntimeError(f"读不了水友群名单 {path}：{error}") from error
+            # 服务运行中名单被改坏了：继续用上一版，等下一次核对时再试
+            app.logger.warning("Roster file unreadable, keeping the previous copy: %s", error)
+            return
+        roster.update(mtime=mtime, hashes=frozenset(map(qq_hash, numbers)), count=len(numbers))
+        app.logger.info("Roster loaded: %d QQ numbers", roster["count"])
+
+    if config["ROSTER"]:
+        load_roster()
+    elif config["LOCAL_DEMO"]:
+        roster.update(mtime=-1, count=len(DEMO_ROSTER),
+                      hashes=frozenset(map(qq_hash, DEMO_ROSTER)))
+
+    def roster_hashes():
+        # 核对时顺手看一眼文件有没有变，改名单不用重启服务
+        if config["ROSTER"]:
+            try:
+                if os.stat(config["ROSTER"]).st_mtime_ns != roster["mtime"]:
+                    load_roster()
+            except OSError:
+                pass
+        return roster["hashes"]
     callback = urlsplit(config["QQ_REDIRECT_URI"])
     qq_ready = all(config[key] for key in ("QQ_APP_ID", "QQ_APP_KEY", "QQ_REDIRECT_URI"))
     if qq_ready and (callback.scheme != "https" or not callback.hostname or
@@ -259,7 +319,7 @@ def create_app(overrides=None):
             prune(sessions)
             sessions.pop(request.cookies.get(session_name), None)
             sessions[token] = {"owner": owner, "expires": time.monotonic() + SESSION_TTL,
-                               "admin_after": 0}
+                               "admin_after": 0, "verify_after": 0, "verify_misses": 0}
         response.set_cookie(session_name, token, max_age=SESSION_TTL,
                             httponly=True, samesite="Lax", secure=secure_cookie())
         return response
@@ -273,13 +333,17 @@ def create_app(overrides=None):
             sessions.pop(token, None)
         return None
 
-    def is_admin():
+    def is_admin(owner=None):
         # 每次都查库，所以移除管理员后对方立刻失去权限，不用等会话过期
-        value = g.session
-        if not value or value["owner"] is None:
+        if owner is None:
+            value = g.session
+            if not value:
+                return False
+            owner = value["owner"]
+        if owner is None:
             return False
         return database().execute("SELECT 1 FROM admins WHERE owner_key = ?",
-                                  (value["owner"],)).fetchone() is not None
+                                  (owner,)).fetchone() is not None
 
     def user(admin=False):
         value = g.session
@@ -290,13 +354,18 @@ def create_app(overrides=None):
         return value["owner"]
 
     def can_write(owner):
-        # 「谁可以填写」只由这里决定。之后接入水友名单时，只需要改这一个函数。
-        return owner is not None
+        # 「谁可以填写」只由这里决定：在水友群名单里核对过 QQ 号的账号，或者管理员。
+        # 管理员由现任管理员添加，不一定在群里，所以不用再核对。
+        if owner is None:
+            return False
+        db = database()
+        return (db.execute("SELECT 1 FROM claims WHERE owner_key = ?", (owner,)).fetchone() is not None
+                or is_admin(owner))
 
     def writer():
         owner = user()
         if not can_write(owner):
-            abort(403, "访客只能浏览，不能填写祝福。")
+            abort(403, "访客只能浏览，不能填写祝福。" if owner is None else "核对 QQ 号之后才能填写祝福。")
         return owner
 
     def body():
@@ -370,7 +439,8 @@ def create_app(overrides=None):
                     openid = qq_openid(config["QQ_APP_ID"], config["QQ_APP_KEY"],
                                       config["QQ_REDIRECT_URI"], code)
                     owner = owner_key(f"qq:{config['QQ_APP_ID']}", openid)
-                    response = sign_in(redirect("/#/wall"), owner)
+                    # 第一次登录还没核对 QQ 号，先去核对页；核对过的直接进墙
+                    response = sign_in(redirect("/#/wall" if can_write(owner) else "/#/verify"), owner)
                 except (URLError, OSError, ValueError):
                     pass
         response.delete_cookie(state_name, secure=True, httponly=True, samesite="Lax")
@@ -394,6 +464,39 @@ def create_app(overrides=None):
     def guest_login():
         # 任何人都可以以访客身份进来看；访客没有账号码，写接口会一律拒绝
         return sign_in(jsonify(ok=True), None)
+
+    @app.post("/api/verify")
+    def verify_qq():
+        # QQ 互联不返回 QQ 号，所以由本人填一次，服务端拿哈希去名单里对。
+        # 对上就把这个账号记进 claims，以后登录不用再填；对不上什么都不记。
+        owner = user()
+        if owner is None:
+            abort(403, "访客不能核对 QQ 号，请先用 QQ 登录。")
+        if can_write(owner):
+            return jsonify(ok=True)
+        qq = body().get("qq")
+        if not isinstance(qq, str) or not QQ_NUMBER.fullmatch(qq.strip()):
+            abort(400, "请输入 5–11 位的 QQ 号，只填数字。")
+        qq = qq.strip()
+        value = g.session
+        with lock:
+            wait = value["verify_after"] - time.monotonic()
+            if wait > 0:
+                abort(429, f"试得有点快，请 {int(wait) + 1} 秒后再试。")
+        digest = qq_hash(qq)
+        if digest not in roster_hashes():
+            # 一个会话里连着输错会越来越慢，别人没法拿程序一个个试号
+            with lock:
+                value["verify_misses"] += 1
+                value["verify_after"] = time.monotonic() + min(60, 2 ** max(0, value["verify_misses"] - 5))
+            abort(403, "这个 QQ 号不在水友群名单里。请检查有没有输错；如果确实在群里，请联系管理员。")
+        with write() as db:
+            if db.execute("SELECT 1 FROM claims WHERE qq_hash = ?", (digest,)).fetchone():
+                abort(403, "这个 QQ 号已经被另一个账号核对过了。如果这确实是你的号，请联系管理员。")
+            db.execute("INSERT INTO claims (qq_hash, owner_key, created_at) VALUES (?, ?, ?)",
+                       (digest, owner, utc_now()))
+        app.logger.info("Account verified against the roster")
+        return jsonify(ok=True)
 
     @app.post("/api/logout")
     def logout():
@@ -425,6 +528,14 @@ def create_app(overrides=None):
                        (owner, utc_now()))
         return jsonify(ok=True)
 
+    def account_by_code(code):
+        # 识别码 = 账号码的前 12 位，只是给人抄写用的简写
+        row = database().execute("SELECT owner_key FROM accounts WHERE substr(owner_key, 1, 12) = ?",
+                                 (code,)).fetchone()
+        if row is None:
+            abort(404, "没有找到这个账号。请让对方先登录一次，再把他页面上的识别码发给你。")
+        return row["owner_key"]
+
     @app.post("/api/admin/role")
     def admin_role():
         # 管理员之间靠 12 位识别码互相添加、移除。对方必须至少登录过一次。
@@ -436,11 +547,7 @@ def create_app(overrides=None):
         code = code.strip().lower()
         if not re.fullmatch(r"[0-9a-f]{12}", code):
             abort(400, "识别码格式不对。")
-        row = database().execute("SELECT owner_key FROM accounts WHERE substr(owner_key, 1, 12) = ?",
-                                 (code,)).fetchone()
-        if row is None:
-            abort(404, "没有找到这个账号。请让对方先登录一次，再把他「我的签名」页上的识别码发给你。")
-        target = row["owner_key"]
+        target = account_by_code(code)
         if target == me:
             abort(400, "不能移除自己的管理员身份。")
         with write() as db:
@@ -450,6 +557,23 @@ def create_app(overrides=None):
             else:
                 db.execute("DELETE FROM admins WHERE owner_key = ?", (target,))
         return jsonify(ok=True)
+
+    @app.post("/api/admin/claim")
+    def admin_claim():
+        # 有人的 QQ 号被别人抢先核对了：管理员粘贴本人的识别码，删掉抢注的那条，
+        # 本人在核对页重新填一次就恢复了。本人的签名不受影响。
+        user(admin=True)
+        data = body()
+        code, revoke = data.get("code"), data.get("revoke")
+        if (not isinstance(code, str) or len(code) != 12 or revoke is not True):
+            abort(400, "请填写 12 位识别码。")
+        code = code.strip().lower()
+        if not re.fullmatch(r"[0-9a-f]{12}", code):
+            abort(400, "识别码格式不对。")
+        target = account_by_code(code)
+        with write() as db:
+            removed = db.execute("DELETE FROM claims WHERE owner_key = ?", (target,)).rowcount
+        return jsonify(ok=True, removed=removed)
 
     def own_signature(db, owner):
         return db.execute("SELECT * FROM signatures WHERE owner_key = ?", (owner,)).fetchone()
@@ -473,9 +597,11 @@ def create_app(overrides=None):
 
     @app.get("/api/state")
     def state():
+        # 登没登录都带上这两个环境标记，前端据此决定显示哪些按钮
+        meta = dict(qqEnabled=qq_ready and secure_cookie(),
+                    localDemo=config["LOCAL_DEMO"] and local_request())
         if not g.session:
-            return jsonify(loggedIn=False, qqEnabled=qq_ready and secure_cookie(), canWrite=False,
-                           localDemo=config["LOCAL_DEMO"] and local_request())
+            return jsonify(loggedIn=False, canWrite=False, **meta)
         db = database()
         owner = g.session["owner"]
         admin = is_admin()
@@ -501,7 +627,7 @@ def create_app(overrides=None):
         return jsonify(loggedIn=True, isAdmin=admin, entries=[entry(row) for row in rows],
                        mine=entry(mine) if mine and mine["status"] != "deleted" else None,
                        audit=audit, undo=undo, canWrite=can_write(owner),
-                       code=owner[:12] if owner else None, admins=admins)
+                       code=owner[:12] if owner else None, admins=admins, **meta)
 
     def remove_file(key):
         if key:
@@ -702,4 +828,8 @@ def create_app(overrides=None):
 if __name__ == "__main__":
     # Werkzeug's access log would contain remote IPs and OAuth callback query strings.
     logging.getLogger("werkzeug").setLevel(logging.CRITICAL)
+    # Only the app's own messages (roster size, verification results) reach the console.
+    app_logger = logging.getLogger("app")
+    app_logger.setLevel(logging.INFO)
+    app_logger.addHandler(logging.StreamHandler())
     create_app().run(host="127.0.0.1", port=int(os.environ.get("SIGNWALL_PORT", "8765")))

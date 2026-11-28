@@ -14,3 +14,8 @@ desktop.ini
 .env
 .venv/
 __pycache__/
+
+# 水友群名单是爬来的个人数据，无论放在哪里都不能进公开仓库
+roster*.txt
+*roster*.csv
+*roster*.json

@@ -40,7 +40,7 @@
   .btn-danger{color:#9B3B2E;border-color:#EBCFC5}
   .btn-danger:hover{background:#FBEDE8;border-color:var(--rose)}
   .btn[disabled]{opacity:.45;cursor:not-allowed;transform:none}
-  .tabs{display:inline-flex;gap:4px;background:#F3EADA;padding:4px;border-radius:100px}
+  .tabs{display:inline-flex;flex-wrap:wrap;max-width:100%;gap:4px;background:#F3EADA;padding:4px;border-radius:100px}
   .tab{border:0;background:transparent;border-radius:100px;padding:6px 15px;font-size:13.5px;color:var(--ink2);transition:.2s;white-space:nowrap}
   .tab:hover{color:var(--ink)}
   .tab.active{background:#FFFDF8;color:var(--ink);box-shadow:0 1px 3px rgba(90,66,40,.12);font-weight:500}
@@ -76,6 +76,8 @@
   /* 测试账号只在本地演示模式出现，做成不起眼的虚线样式 */
   .gate-demo{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-top:10px}
   .gate-demo-label{margin-top:22px;font-size:11.5px;letter-spacing:.2em;color:var(--ink3)}
+  .verify-alt{text-align:center;margin-top:26px}
+  .verify-demo{margin-top:20px;padding:10px 14px;border:1px dashed var(--line);border-radius:12px;background:#FFFCF7;color:var(--ink3);font-size:12.5px;line-height:1.9}
   .gate-demo .btn{border-style:dashed;border-color:#E6D6BC;background:transparent;color:var(--ink3);font-size:12.5px;padding:8px 4px}
   .gate-art{flex:0 1 auto;min-width:0;height:min(84vh,660px);max-width:46vw;aspect-ratio:1655/1516;margin:0;animation:fade .9s ease both}
   .gate-art img{display:block;width:100%;height:100%;object-fit:contain;user-select:none;-webkit-user-drag:none}
@@ -97,8 +99,9 @@
   .admin-row:first-child{border-top:0;padding-top:4px}
   .admin-row b{font-size:14.5px}
   .admin-row code{font-family:ui-monospace,Consolas,monospace;letter-spacing:.06em;font-size:12.5px;color:var(--ink2)}
-  .admin-add{display:flex;gap:8px;margin:12px 0 6px}
-  .admin-add input{flex:1;min-width:0;max-width:340px;font-family:ui-monospace,Consolas,monospace;letter-spacing:.06em}
+  .admin-add{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0 6px}
+  .admin-add input{flex:1 1 200px;min-width:0;max-width:340px;font-family:ui-monospace,Consolas,monospace;letter-spacing:.06em}
+  @media (max-width:479px){.admin-add input{flex-basis:100%;max-width:none}}
   .shake{animation:shake .45s}
   @keyframes shake{0%,100%{transform:translateX(0)}20%,60%{transform:translateX(-7px)}40%,80%{transform:translateX(7px)}}
   @keyframes rise{from{opacity:0;transform:translateY(14px)}to{opacity:1;transform:translateY(0)}}
@@ -867,11 +870,13 @@ function pageShell(inner){
 }
 function ornamentHTML(){ return '<div class="ornament"><span class="ln"></span><span class="dm"></span><span class="ln r"></span></div>'; }
 function footerHTML(){
-  // 只读访客没有“写祝福 / 我的签名 / 管理台”，只给一个退出去登录的出口
-  const guest = Store.get().loggedIn && !Store.get().canWrite;
-  return '<footer><div class="wrap">' + (guest
-    ? '<span class="muted">访客模式 · 只看不写</span>　·　<button type="button" class="btn btn-ghost btn-sm" data-logout>退出并登录</button>'
-    : '<a href="#/write">写或修改签名</a>　·　<a href="#/mine">我的签名</a>　·　<a href="#/banner">打印与导出</a>　·　<a href="#/admin">管理员入口</a>　·　<button type="button" class="btn btn-ghost btn-sm" data-logout>退出登录</button>') + '</div></footer>';
+  // 三种身份三种页脚：访客（没有账号码）只看不写；有账号码但还不能写 = 登录了、还没核对 QQ 号；其余是填写者
+  const s = Store.get();
+  if (!s.code)
+    return '<footer><div class="wrap"><span class="muted">访客模式 · 只看不写</span>　·　<button type="button" class="btn btn-ghost btn-sm" data-logout>退出并登录</button></div></footer>';
+  if (!s.canWrite)
+    return '<footer><div class="wrap"><span class="muted">还没核对 QQ 号，暂时只能浏览</span>　·　<a href="#/verify">去核对</a>　·　<button type="button" class="btn btn-ghost btn-sm" data-logout>退出登录</button></div></footer>';
+  return '<footer><div class="wrap"><a href="#/write">写或修改签名</a>　·　<a href="#/mine">我的签名</a>　·　<a href="#/banner">打印与导出</a>　·　<a href="#/admin">管理员入口</a>　·　<button type="button" class="btn btn-ghost btn-sm" data-logout>退出登录</button></div></footer>';
 }
 function topHTML(title, sub, backHref, right){
   return '<div class="wrap"><a class="back" href="' + backHref + '"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M15 18l-6-6 6-6"/></svg>返回</a>' +
@@ -917,11 +922,57 @@ function mountGate(){
     button.disabled = true;
     try {
       await Store.mutate('/api/dev/login', 'POST', { account: button.dataset.account });
-      location.hash = '#/wall';
+      // 测试账号里只有管理员不用核对，其余和真实 QQ 登录一样先去核对页
+      location.hash = Store.get().canWrite ? '#/wall' : '#/verify';
     } catch (error) { toast(error.message); }
     finally { button.disabled = false; }
   });
   document.querySelector('.gate [data-guest]').addEventListener('click', async event => {
+    const button = event.currentTarget;
+    button.disabled = true;
+    try {
+      await Store.mutate('/api/guest', 'POST', {});
+      location.hash = '#/wall';
+    } catch (error) { toast(error.message); }
+    finally { button.disabled = false; }
+  });
+  return {};
+}
+
+/* ================= 10b. 核对 QQ 号 ================= */
+function mountVerify(){
+  document.title = '核对 QQ 号 · 致' + CONFIG.person;
+  const demo = Store.get().localDemo;
+  pageShell(topHTML('核对 QQ 号', '水友群名单里的 QQ 号才能写祝福', '#/wall') +
+    '<main class="wrap narrow"><div class="code-box"><span>我的识别码</span><code>' + esc(Store.get().code || '') + '</code>' +
+    '<button type="button" class="btn btn-sm" id="copyCode">复制</button></div>' +
+    '<div class="hint" style="margin:-4px 0 6px">识别码只对应你这个账号，不含 QQ 号。如果核对时提示「已被另一个账号核对」，把它发给管理员处理。</div>' +
+    '<form class="form" id="verifyForm">' +
+    '<div class="field"><label for="verifyQq">你的 QQ 号</label>' +
+    '<input id="verifyQq" type="text" inputmode="numeric" autocomplete="off" maxlength="11" pattern="[1-9][0-9]{4,10}" placeholder="只填数字" required>' +
+    '<div class="hint">只在名单里核对，不保存 QQ 号。核对一次，以后用同一个 QQ 登录就不用再填。</div></div>' +
+    '<button class="btn btn-primary" type="submit">核对</button>' +
+    (demo ? '<div class="verify-demo">本机调试用：填 <code>10001</code> 是本地测试 A，<code>10002</code> 是本地测试 B；<code>99999</code> 不在名单里</div>' : '') +
+    '</form>' +
+    '<div class="hint verify-alt">不在名单里？　<button type="button" class="btn btn-ghost btn-sm" data-guest>以访客身份看祝福</button></div>' +
+    '</main>' + footerHTML());
+  const form = document.getElementById('verifyForm');
+  document.getElementById('copyCode').addEventListener('click', async () => {
+    try { await navigator.clipboard.writeText(Store.get().code || ''); toast('识别码已复制'); }
+    catch { toast('复制失败，请手动选中复制'); }
+  });
+  form.addEventListener('submit', async event => {
+    event.preventDefault();
+    const button = form.querySelector('button[type=submit]');
+    button.disabled = true;
+    try {
+      await Store.mutate('/api/verify', 'POST', { qq: document.getElementById('verifyQq').value.trim() });
+      toast('核对通过，可以写祝福了');
+      location.hash = '#/wall';
+    } catch (error) { toast(error.message); }
+    finally { button.disabled = false; }
+  });
+  document.querySelector('.verify-alt [data-guest]').addEventListener('click', async event => {
     const button = event.currentTarget;
     button.disabled = true;
     try {
@@ -1222,8 +1273,10 @@ function mountAdmin(){
     '<section class="panel"><h3>管理员账号</h3><div id="adminList"></div>' +
     '<form class="admin-add" id="adminAdd"><input id="adminCode" type="text" maxlength="12" autocomplete="off" spellcheck="false" inputmode="text" ' +
     'placeholder="粘贴对方发来的 12 位识别码" required pattern="[0-9a-fA-F]{12}" aria-label="对方发来的 12 位识别码">' +
-    '<button class="btn btn-sm btn-primary" type="submit">添加管理员</button></form>' +
-    '<div class="hint" style="margin:0">对方登录后，在「我的签名」页能看到自己的识别码。移除后对方立即失去管理权限。</div></section></main>' + footerHTML());
+    '<button class="btn btn-sm btn-primary" type="submit">添加管理员</button>' +
+    '<button class="btn btn-sm" type="submit" value="revoke">收回填写资格</button></form>' +
+    '<div class="hint" style="margin:0">对方登录后，在「我的签名」或核对页能看到自己的识别码。移除管理员后对方立即失去管理权限。' +
+    '如果有人说 QQ 号被别人抢先核对了，粘贴他的识别码点「收回填写资格」，他重新核对一次即可，签名不受影响。</div></section></main>' + footerHTML());
   const tabs = document.getElementById('aTabs'), body = document.getElementById('aBody');
   function listFor(s, tab){
     const rows = s.entries.filter(e => e.status === tab);
@@ -1372,7 +1425,11 @@ function mountAdmin(){
   document.getElementById('adminAdd').addEventListener('submit', async event => {
     event.preventDefault();
     const input = document.getElementById('adminCode');
-    const done = await perform(() => Store.mutate('/api/admin/role', 'POST', { code: input.value.trim().toLowerCase(), admin: true }), '已添加管理员');
+    const code = input.value.trim().toLowerCase();
+    const revoke = event.submitter?.value === 'revoke';
+    const done = await perform(() => Store.mutate(revoke ? '/api/admin/claim' : '/api/admin/role', 'POST',
+      revoke ? { code, revoke: true } : { code, admin: true }),
+      revoke ? data => data.removed ? '已收回，让对方重新核对 QQ 号即可恢复' : '这个账号本来就没核对过' : '已添加管理员');
     if (done) input.value = '';
   });
   const onKey = event => {
@@ -1650,9 +1707,13 @@ function mountBanner(){
 /* ================= 17. 路由 ================= */
 let page = null;
 function mountReadOnly(){
-  pageShell(topHTML('只读访客', '', '#/wall') +
-    '<main class="wrap narrow"><div class="empty-box">你现在是以访客身份进来的，只能浏览祝福。<br>' +
-    '<a class="btn btn-primary" href="#/wall">去看签绘墙</a>　<button type="button" class="btn" data-logout>退出并登录</button></div></main>' + footerHTML());
+  // 访客（没有账号码）只能看；登录了但没核对 QQ 号的，引导去核对页
+  const unverified = !!Store.get().code;
+  pageShell(topHTML(unverified ? '还没核对 QQ 号' : '只读访客', '', '#/wall') +
+    '<main class="wrap narrow"><div class="empty-box">' + (unverified
+      ? '核对水友群名单里的 QQ 号之后，才能写祝福和进入「我的签名」。<br><a class="btn btn-primary" href="#/verify">去核对 QQ 号</a>'
+      : '你现在是以访客身份进来的，只能浏览祝福。<br><a class="btn btn-primary" href="#/wall">去看签绘墙</a>') +
+    '　<button type="button" class="btn" data-logout>退出并登录</button></div></main>' + footerHTML());
   return {};
 }
 function route(){
@@ -1667,7 +1728,9 @@ function route(){
     case '': page = mountGate(); break;
     case 'wall': page = mountWall(); break;
     case 'p': page = mountDetail(arg); break;
-    // 只读访客（或没有填写权限的账号）进不了写页面和管理台，统一给只读说明
+    // 只有「登录了、有账号码、还不能写」的人才停在核对页；访客和已核对的人去墙
+    case 'verify': if (!s.code || s.canWrite){ location.hash = '#/wall'; return; } page = mountVerify(); break;
+    // 访客、还没核对 QQ 号的账号都进不了写页面和管理台，统一给说明
     case 'write': page = s.canWrite ? mountWrite(arg) : mountReadOnly(); break;
     case 'mine': page = s.canWrite ? mountMine(arg) : mountReadOnly(); break;
     case 'admin': page = !s.canWrite ? mountReadOnly() : s.isAdmin ? mountAdmin() : mountAdminLogin(); break;
